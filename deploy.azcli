@@ -76,6 +76,9 @@ fi
 
 # Resolve script directory so Bicep template path works from any working directory
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Git Bash: MSYS_NO_PATHCONV=1 (above) stops /e/... -> E:/... conversion, so hand the
+# Windows az a native path for --template-file. cygpath only exists on Git Bash/Cygwin.
+if command -v cygpath >/dev/null 2>&1; then SCRIPT_DIR="$(cygpath -m "$SCRIPT_DIR")"; fi
 
 # ==============================================================================
 # --- Environment variable defaults ---
@@ -481,8 +484,7 @@ echo "psping -t $consumerelbpip:50000"
 #     -g "$consumer_rg" \
 #     --name frontendip1 \
 #     --lb-name consumer-elb \
-#     --public-ip-address consumer-elb-pip \
-#     --gateway-lb "" \
+#     --remove gatewayLoadBalancer \
 #     --output none
 
 # ==============================================================================

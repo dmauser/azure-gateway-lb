@@ -315,7 +315,7 @@ ifconfig | grep vxlan
 # 4. Bypass GLB chain to confirm consumer side is healthy:
 az network lb frontend-ip update \
     -g "$consumer_rg" --name frontendip1 --lb-name consumer-elb \
-    --public-ip-address consumer-elb-pip --gateway-lb "" --output none
+    --remove gatewayLoadBalancer --output none
 curl http://<consumer-elb-pip>
 # If this works, consumer side is fine — problem is NVA bootstrap.
 ```
@@ -609,8 +609,7 @@ az network lb frontend-ip update \
     -g glb-consumer-rg \
     --name frontendip1 \
     --lb-name consumer-elb \
-    --public-ip-address consumer-elb-pip \
-    --gateway-lb "" \
+    --remove gatewayLoadBalancer \
     --output none
 ```
 
