@@ -157,7 +157,7 @@ fetch_or_die "https://github.com/Azure/WALinuxAgent/archive/refs/tags/v${WA_VERS
 tar -xzf "v${WA_VERSION}.tar.gz" || die "Failed to extract WALinuxAgent."
 ( cd "WALinuxAgent-${WA_VERSION}" && python3 setup.py install --register-service --lnx-distro=freebsd --force ) || \
     log "WARNING: WALinuxAgent install failed (the lab data path does not depend on it)."
-PYBIN=$(ls /usr/local/bin/python3.* 2>/dev/null | grep -v '\.py$' | sort -V | tail -1)
+PYBIN=$(command -v python3 2>/dev/null)
 [ -n "$PYBIN" ] && [ ! -e /usr/local/bin/python ] && ln -s "$PYBIN" /usr/local/bin/python
 [ -f /etc/waagent.conf ] && sed -i "" 's/ResourceDisk.EnableSwap=y/ResourceDisk.EnableSwap=n/' /etc/waagent.conf
 fetch_or_die "${URI}actions_waagent.conf"
