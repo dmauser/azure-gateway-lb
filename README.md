@@ -397,12 +397,18 @@ curl -m 5 http://$consumer_pip
 
 ### Exercise 3 — Allow inbound HTTP
 
-1. On the **primary**, go to **Firewall ▸ Rules ▸ GLBEXT** and add: *Pass · IPv4 · TCP · destination port 80*. Enable **Log** so the traffic shows in **Firewall ▸ Log Files ▸ Live View**. Click **Apply changes**.
+1. On the **primary**, open **Firewall ▸ Rules** and click **+** (bottom right of the grid). In 26.7 all interfaces share this one page: the rule's interface is a field in the dialog. Set:
+   - **Description:** `Allow HTTP to the consumer app`
+   - **Interface (rule):** `glbext` · **Action:** `Pass` · **Direction:** `In` · **Version:** `IPv4`
+   - **Protocol:** `TCP` · **Destination Port:** `HTTP (80)`
+   - **Log:** ✔ (so the traffic shows in **Firewall ▸ Log Files ▸ Live View**)
+
+   Click **Save**, then **Apply**.
 
    ![glbext rule](./media/opn-firewall-rules-glbext-http.png)
 
 2. Test now, **before** you sync: `for i in $(seq 10); do curl -s -m 3 -o /dev/null -w "%{http_code} " http://$consumer_pip; done`. About half the requests return `200` and the rest time out (`000`), because the GLB hashes some flows to the secondary, which has no rule yet.
-3. Go to **System ▸ High Availability ▸ Status** and click **Synchronize and reconfigure all**.
+3. Go to **System ▸ High Availability ▸ Status** and click the ↻ button next to **Synchronize and reconfigure all**.
 
    ![HA sync](./media/opn-firewall-rules-glbext-hasync.png)
 
@@ -423,15 +429,19 @@ curl -m 5 http://$consumer_pip
 
    ✅ Expected: `FAILED` and `nc: ... timed out`, because glbint has no rules yet.
 
-2. On the primary, go to **Firewall ▸ Rules ▸ GLBINT** and add: *Pass · IPv4 · any protocol · any source and destination*. Apply the change, then sync it to the secondary.
+2. On the primary, add a second rule in **Firewall ▸ Rules** (**+**): **Interface (rule):** `glbint` · **Action:** `Pass` · **Protocol:** `any`, source and destination `any`, **Log** ✔. **Save**, **Apply**, then sync to the secondary as in Exercise 3.
 
    ![glbint rule](./media/opn-firewall-rules-glbint-all.png)
 
+   The grid now shows both rules:
+
+   ![rules list](./media/opn-firewall-rules-list.png)
+
 3. Run the same command again. ✅ `curl ifconfig.io` returns the **consumer ELB public IP** (the LB SNAT), and `Connection to 8.8.8.8 53 port [tcp/domain] succeeded!`
 
-4. To see the live states, open the rule's **Inspect** view.
+4. To see what the rule matched, click the rule's 🔍 (**Inspect**) button in **Firewall ▸ Rules**. It opens **Live View** filtered to that rule: every outbound flow from the consumer public IP, including the DNS probe to `8.8.8.8:53`.
 
-   ![inspect](./media/opn-firewall-rules-glbint-inspect-states.png)
+   ![inspect](./media/opn-firewall-rules-glbint-inspect.png)
 
 <a id="ex5"></a>
 
