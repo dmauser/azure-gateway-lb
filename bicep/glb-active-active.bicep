@@ -31,13 +31,35 @@ param PublicIPAddressSku string = 'Standard'
 @sys.description('Deploy Windows VM Trusted Subnet')
 param DeployWindows bool = false
 
-@sys.description('SSH public key for OPNsense admin user. When provided, key is added to authorized_keys. Leave empty to use password-only authentication.')
-param adminSshKey string = ''
-
-@sys.description('Base URI for OPNsense bootstrap scripts (trailing slash). Injected into cloud-init customData at deploy time.')
+@sys.description('Base URI (trailing slash) the NVAs download configureopnsense.sh and the OPNsense config XMLs from at first boot. Must point to pushed code.')
 param bootstrapUri string = 'https://raw.githubusercontent.com/dmauser/azure-gateway-lb/main/scripts/'
 
+@sys.description('OPNsense series to install. Must be built on the image FreeBSD major version: 26.7+ for FreeBSD 15.')
+param OpnVersion string = '26.7'
+
+@sys.description('Azure WALinuxAgent version (built from source on the NVA).')
+param WALinuxVersion string = '2.15.0.1'
+
+@sys.description('OPNsense root password (WebGUI/SSH). Leave empty to keep the default "opnsense" (change it after first login).')
+@secure()
+param OpnSensePassword string = ''
+
+@sys.description('Accept the FreeBSD marketplace image terms in this subscription as part of the deployment (same as az vm image terms accept). Needs subscription-scope deploy permission; set false if already accepted.')
+param AcceptFreeBSDTerms bool = true
+
 // Variables
+// FreeBSD image — same as dmauser/opnazure (master). Constraints:
+// - opnsense-bootstrap only installs an OPNsense series built on the VM's FreeBSD
+//   major version: FreeBSD 15 -> OPNsense 26.7+.
+// - Use a current minor release: on first boot the image runs freebsd-update before
+//   the Azure agent reports ready; an EOL image times out (OSProvisioningTimedOut).
+// - The image Python must be < 3.12 for CustomScriptForLinux 1.x (FreeBSD 15.1 ships 3.11).
+var freebsdImage = {
+  publisher: 'freebsd'
+  offer: 'freebsd-15_1'
+  sku: '15_1-release-amd64-gen2-zfs'
+}
+var OpnSensePasswordB64 = empty(OpnSensePassword) ? '' : base64(OpnSensePassword)
 var VMOPNsensePrimaryName = '${virtualMachineName}-primary'
 var VMOPNsenseSecondaryName = '${virtualMachineName}-secondary'
 var publicIPAddressName = '${externalLoadBalanceName}-pip'
@@ -120,21 +142,40 @@ resource trustedSubnet 'Microsoft.Network/virtualNetworks/subnets@2023-09-01' ex
   name: '${existingVirtualNetworkName}/${existingTrustedSubnet}'
 }
 
-// Derive VTEP IPs for OPNsense VXLAN tunnel interfaces from the trusted subnet address prefix.
-// Azure reserves subnet_base+1 (gateway), +2, +3, +4 (platform). GLB frontend gets +4 (first DHCP).
-// NVAs therefore land at +5 (primary) and +6 (secondary).
-// Example: trusted prefix 10.0.0.32/27 → GLB=10.0.0.36, primary=10.0.0.37, secondary=10.0.0.38.
-// Confirmed 2026-05-09 via az network nic show during round-6 live deploy (Quorra Finding 5).
-var trustedNetAddr = split(trustedSubnet.properties.addressPrefix, '/')[0]
-var trustedPrefix = split(trustedSubnet.properties.addressPrefix, '/')[1]
-var trustedOctets = split(trustedNetAddr, '.')
-var ipBase3 = '${trustedOctets[0]}.${trustedOctets[1]}.${trustedOctets[2]}'
-// GLB frontend is the first usable IP in the subnet (base+4; Azure reserves base+0 through base+3).
-var glbFrontendIP = '${ipBase3}.${string(int(trustedOctets[3]) + 4)}'
-var primaryLocalIP = '${ipBase3}.${string(int(trustedOctets[3]) + 5)}/${trustedPrefix}'
-var primaryPeerIP = '${ipBase3}.${string(int(trustedOctets[3]) + 6)}'
-var secondaryLocalIP = '${ipBase3}.${string(int(trustedOctets[3]) + 6)}/${trustedPrefix}'
-var secondaryPeerIP = '${ipBase3}.${string(int(trustedOctets[3]) + 5)}'
+// Static addressing in the trusted subnet. The GLB frontend and both NVA trusted NICs are
+// pinned (no reliance on DHCP allocation order), because the OPNsense configs need them:
+// VXLAN local/remote endpoints and the HA sync peer.
+// cidrHost(prefix, 0) is the first usable host = Azure gateway (.1 of the subnet);
+// Azure reserves hosts 0-2 (.1-.3), so the first assignable address is cidrHost(prefix, 3).
+// Example 10.0.0.32/27: gateway 10.0.0.33, GLB 10.0.0.36, primary 10.0.0.37, secondary 10.0.0.38.
+var trustedSubnetPrefix = contains(trustedSubnet.properties, 'addressPrefixes') ? trustedSubnet.properties.addressPrefixes[0] : trustedSubnet.properties.addressPrefix
+var trustedGateway = cidrHost(trustedSubnetPrefix, 0)
+var glbFrontendIP = cidrHost(trustedSubnetPrefix, 3)
+var primaryTrustedIP = cidrHost(trustedSubnetPrefix, 4)
+var secondaryTrustedIP = cidrHost(trustedSubnetPrefix, 5)
+
+// Accept the FreeBSD marketplace terms (subscription scope): read the current agreement,
+// then send it back with accepted = true (same as az vm image terms accept).
+module freebsdTermsRead 'modules/marketplace/terms-read.bicep' = if (AcceptFreeBSDTerms) {
+  name: 'freebsd-terms-read-${uniqueString(resourceGroup().id)}'
+  scope: subscription()
+  params: {
+    publisher: freebsdImage.publisher
+    product: freebsdImage.offer
+    plan: freebsdImage.sku
+  }
+}
+
+module freebsdTermsAccept 'modules/marketplace/terms-accept.bicep' = if (AcceptFreeBSDTerms) {
+  name: 'freebsd-terms-accept-${uniqueString(resourceGroup().id)}'
+  scope: subscription()
+  params: {
+    publisher: freebsdImage.publisher
+    product: freebsdImage.offer
+    plan: freebsdImage.sku
+    current: AcceptFreeBSDTerms ? freebsdTermsRead!.outputs.properties : {}
+  }
+}
 
 // External Load Balancer
 module elb 'modules/vnet/lb.bicep' = {
@@ -223,7 +264,8 @@ module ilb 'modules/vnet/lb.bicep' = {
       {
         name: internalLoadBalanceFIPConfName
         properties: {
-          privateIPAllocationMethod: 'Dynamic'
+          privateIPAllocationMethod: 'Static'
+          privateIPAddress: glbFrontendIP
           subnet: {
             id: trustedSubnet.id
           }
@@ -291,27 +333,35 @@ module ilb 'modules/vnet/lb.bicep' = {
   }
 }
 
-// Create OPNsense
+// Create OPNsense NVAs (identical config apart from role, IP and HA sync direction)
+
 module opnSenseSecondary 'modules/VM/opnsense-vm-active-active.bicep' = {
   name: VMOPNsenseSecondaryName
   params: {
     TempPassword: TempPassword
     TempUsername: TempUsername
-    adminSshKey: adminSshKey
     trustedSubnetId: trustedSubnet.id
     untrustedSubnetId: untrustedSubnet.id
-    virtualMachineName: VMOPNsenseSecondaryName
     virtualMachineSize: virtualMachineSize
+    freebsdImage: freebsdImage
+    trustedGateway: trustedGateway
+    glbIP: glbFrontendIP
+    bootstrapUri: bootstrapUri
+    OpnVersion: OpnVersion
+    WALinuxVersion: WALinuxVersion
+    OpnSensePasswordB64: OpnSensePasswordB64
+    virtualMachineName: VMOPNsenseSecondaryName
     nsgId: nsgopnsense.outputs.nsgID
     ExternalLoadBalancerBackendAddressPoolId: elb.outputs.backendAddressPools[0].id
     InternalLoadBalancerBackendAddressPoolId: ilb.outputs.backendAddressPools[0].id
     ExternalloadBalancerInboundNatRulesId: elb.outputs.inboundNatRules[1].id
     role: 'Secondary'
-    localIP: secondaryLocalIP
-    peerIP: secondaryPeerIP
-    glbIP: glbFrontendIP
-    bootstrapUri: bootstrapUri
+    trustedIP: secondaryTrustedIP
+    peerIP: primaryTrustedIP
   }
+  dependsOn: [
+    freebsdTermsAccept
+  ]
 }
 
 module opnSensePrimary 'modules/VM/opnsense-vm-active-active.bicep' = {
@@ -319,21 +369,28 @@ module opnSensePrimary 'modules/VM/opnsense-vm-active-active.bicep' = {
   params: {
     TempPassword: TempPassword
     TempUsername: TempUsername
-    adminSshKey: adminSshKey
     trustedSubnetId: trustedSubnet.id
     untrustedSubnetId: untrustedSubnet.id
-    virtualMachineName: VMOPNsensePrimaryName
     virtualMachineSize: virtualMachineSize
+    freebsdImage: freebsdImage
+    trustedGateway: trustedGateway
+    glbIP: glbFrontendIP
+    bootstrapUri: bootstrapUri
+    OpnVersion: OpnVersion
+    WALinuxVersion: WALinuxVersion
+    OpnSensePasswordB64: OpnSensePasswordB64
+    virtualMachineName: VMOPNsensePrimaryName
     nsgId: nsgopnsense.outputs.nsgID
     ExternalLoadBalancerBackendAddressPoolId: elb.outputs.backendAddressPools[0].id
     InternalLoadBalancerBackendAddressPoolId: ilb.outputs.backendAddressPools[0].id
     ExternalloadBalancerInboundNatRulesId: elb.outputs.inboundNatRules[0].id
     role: 'Primary'
-    localIP: primaryLocalIP
-    peerIP: primaryPeerIP
-    glbIP: glbFrontendIP
-    bootstrapUri: bootstrapUri
+    trustedIP: primaryTrustedIP
+    peerIP: secondaryTrustedIP
   }
+  dependsOn: [
+    freebsdTermsAccept
+  ]
 }
 
 // Windows11 Client Resources
@@ -412,3 +469,6 @@ module winvm 'modules/VM/windows11-vm.bicep' = if (DeployWindows) {
 
 // Outputs — consumed by deploy.azcli for connectivity checks and GLB chain validation.
 output providerElbPublicIpName string = publicIPAddressName
+output glbFrontendIP string = glbFrontendIP
+output primaryTrustedIP string = primaryTrustedIP
+output secondaryTrustedIP string = secondaryTrustedIP

@@ -1,3 +1,5 @@
+> **Superseded (Dec 2026):** the NVAs now use the dmauser/opnazure method: FreeBSD 15.1 (`freebsd:freebsd-15_1`) + OPNsense 26.7, bootstrapped by the Custom Script extension 1.5 (no cloud-init, no fileUris). See the README "Known Constraints" and [docs/debug/vxlan-proof.md](../debug/vxlan-proof.md). This page is kept for history.
+
 # Architecture: Cloud-Init for Consumer VM and OPNsense NVAs
 
 **Status:** Implemented  

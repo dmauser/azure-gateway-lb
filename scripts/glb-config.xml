@@ -336,18 +336,21 @@
       <descr>glbint</descr>
       <enable>1</enable>
       <spoofmac/>
+      <mtu>1500</mtu>
     </opt1>
     <opt2>
       <if>vxlan1</if>
       <descr>glbext</descr>
       <enable>1</enable>
       <spoofmac/>
+      <mtu>1500</mtu>
     </opt2>
     <opt3>
       <if>bridge0</if>
       <descr>glbbr</descr>
       <enable>1</enable>
       <spoofmac/>
+      <mtu>1500</mtu>
     </opt3>
   </interfaces>
   <unbound>
@@ -1022,7 +1025,7 @@
     <route/>
   </staticroutes>
   <bridges>
-    <bridged>
+    <bridged uuid="1b6f0b6a-3c55-4d2a-9a0e-6c1f0f1d0a01">
       <descr>glbbr</descr>
       <maxaddr/>
       <timeout/>

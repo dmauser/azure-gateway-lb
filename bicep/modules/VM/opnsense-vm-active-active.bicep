@@ -1,139 +1,184 @@
+// OPNsense NVA (one VM) behind the provider Gateway Load Balancer.
+//
+// Same build method as dmauser/opnazure (master): a FreeBSD 15.1 marketplace VM is
+// converted in place to OPNsense with opnsense-bootstrap, run by the Custom Script
+// extension. Constraints learned from real deployments (see dmauser/opnazure CLAUDE.md):
+//   - FreeBSD only supports CustomScriptForLinux 1.x (Microsoft.OSTCExtensions).
+//   - No fileUris: the 1.x extension opens downloaded files with mode 'rU', which
+//     Python >= 3.11 rejects. The command fetches the script itself.
+//   - The extension runs commandToExecute without a shell (shlex.split), so shell
+//     syntax needs the /bin/sh -c '...' wrapper, and every argument is quoted so an
+//     empty value keeps its position.
+
 param untrustedSubnetId string
 param trustedSubnetId string
 param virtualMachineName string
+param virtualMachineSize string
 param TempUsername string
-// To pass TempPassword from Key Vault, use a parameters file like:
-// {
-//   "TempPassword": {
-//     "reference": {
-//       "keyVault": { "id": "/subscriptions/.../vaults/<vault>" },
-//       "secretName": "<secret>"
-//     }
-//   }
-// }
 @secure()
 param TempPassword string
-@sys.description('SSH public key for admin user. When provided, key is added to authorized_keys. Leave empty to use password-only authentication.')
-param adminSshKey string = ''
-param virtualMachineSize string
-param nsgId string = ''
+param nsgId string
 param ExternalLoadBalancerBackendAddressPoolId string
 param InternalLoadBalancerBackendAddressPoolId string
 param ExternalloadBalancerInboundNatRulesId string
 
-@sys.description('NVA role for OPNsense HA config. "Primary" or "Secondary". Passed as $2 to configureopnsense.sh.')
-param role string = ''
+@sys.description('FreeBSD marketplace image: publisher, offer, sku.')
+param freebsdImage object
 
-@sys.description('Local VTEP IP with CIDR mask matching the trusted subnet prefix (e.g. 10.0.0.37/27). Passed as $3 to configureopnsense.sh.')
-param localIP string = ''
+@sys.description('NVA role: Primary or Secondary.')
+@allowed([
+  'Primary'
+  'Secondary'
+])
+param role string
 
-@sys.description('Peer NVA VTEP IP without CIDR (e.g. 10.0.0.38). Passed as $4 to configureopnsense.sh.')
+@sys.description('Static private IP of the trusted (internal) NIC. Also the local VXLAN tunnel endpoint.')
+param trustedIP string
+
+@sys.description('Trusted subnet gateway (first host of the subnet).')
+param trustedGateway string
+
+@sys.description('Gateway Load Balancer frontend IP (VXLAN remote endpoint).')
+param glbIP string
+
+@sys.description('Peer NVA trusted IP (HA sync target, used by the Primary only).')
 param peerIP string = ''
 
-@sys.description('GLB frontend private IP (first usable in the trusted subnet, e.g. 10.0.0.36). Passed as $5 to configureopnsense.sh.')
-param glbIP string = ''
+@sys.description('Base URI (trailing slash) the VM downloads configureopnsense.sh and the config XMLs from.')
+param bootstrapUri string
 
-@sys.description('Base URI for OPNsense bootstrap scripts (trailing slash). Used as CSE fileUris base and $1 to configureopnsense.sh.')
-param bootstrapUri string = ''
+@sys.description('OPNsense series installed by opnsense-bootstrap (must be built on the image FreeBSD major version).')
+param OpnVersion string
+
+@sys.description('WALinuxAgent version built from source on the VM.')
+param WALinuxVersion string
+
+@sys.description('Base64 of the OPNsense root password. Empty keeps the default (opnsense).')
+@secure()
+param OpnSensePasswordB64 string = ''
 
 var untrustedNicName = '${virtualMachineName}-untrusted-nic'
 var trustedNicName = '${virtualMachineName}-trusted-nic'
+var scriptName = 'configureopnsense.sh'
 
-module untrustedNic '../vnet/publicniclb.bicep' = {
+resource untrustedNic 'Microsoft.Network/networkInterfaces@2024-05-01' = {
   name: untrustedNicName
-  params:{
-    nicName: untrustedNicName
-    subnetId: untrustedSubnetId
+  location: resourceGroup().location
+  properties: {
     enableIPForwarding: true
-    nsgId: nsgId
-    loadBalancerBackendAddressPoolId: ExternalLoadBalancerBackendAddressPoolId
-    loadBalancerInboundNatRules: ExternalloadBalancerInboundNatRulesId
+    networkSecurityGroup: {
+      id: nsgId
     }
-}
-
-module trustedNic '../vnet/privateniclb.bicep' = {
-  name: trustedNicName
-  params:{
-    nicName: trustedNicName
-    subnetId: trustedSubnetId
-    enableIPForwarding: true
-    nsgId: nsgId
-    loadBalancerBackendAddressPoolId: InternalLoadBalancerBackendAddressPoolId
+    ipConfigurations: [
+      {
+        name: 'ipconfig1'
+        properties: {
+          subnet: {
+            id: untrustedSubnetId
+          }
+          privateIPAllocationMethod: 'Dynamic'
+          loadBalancerBackendAddressPools: [
+            {
+              id: ExternalLoadBalancerBackendAddressPoolId
+            }
+          ]
+          loadBalancerInboundNatRules: [
+            {
+              id: ExternalloadBalancerInboundNatRulesId
+            }
+          ]
+        }
+      }
+    ]
   }
 }
 
-resource OPNsense 'Microsoft.Compute/virtualMachines@2024-03-01' = {
+resource trustedNic 'Microsoft.Network/networkInterfaces@2024-05-01' = {
+  name: trustedNicName
+  location: resourceGroup().location
+  properties: {
+    enableIPForwarding: true
+    networkSecurityGroup: {
+      id: nsgId
+    }
+    ipConfigurations: [
+      {
+        name: 'ipconfig1'
+        properties: {
+          subnet: {
+            id: trustedSubnetId
+          }
+          // Static: the VXLAN local endpoint and the peer's HA sync target are baked
+          // into the OPNsense config, so the address must be known at deploy time.
+          privateIPAllocationMethod: 'Static'
+          privateIPAddress: trustedIP
+          loadBalancerBackendAddressPools: [
+            {
+              id: InternalLoadBalancerBackendAddressPoolId
+            }
+          ]
+        }
+      }
+    ]
+  }
+}
+
+resource OPNsense 'Microsoft.Compute/virtualMachines@2024-07-01' = {
   name: virtualMachineName
   location: resourceGroup().location
   plan: {
-    name: '14_1-release-amd64-gen2-zfs'
-    product: 'freebsd-14_1'
-    publisher: 'thefreebsdfoundation'
+    name: freebsdImage.sku
+    publisher: freebsdImage.publisher
+    product: freebsdImage.offer
   }
   properties: {
     osProfile: {
       computerName: virtualMachineName
       adminUsername: TempUsername
       adminPassword: TempPassword
-      linuxConfiguration: empty(adminSshKey) ? null : {
-        disablePasswordAuthentication: false
-        ssh: {
-          publicKeys: [
-            {
-              path: '/home/${TempUsername}/.ssh/authorized_keys'
-              keyData: adminSshKey
-            }
-          ]
-        }
-      }
-      // customData intentionally omitted: freebsd-14_1 marketplace image does not ship cloud-init.
-      // Bootstrap is delivered via Microsoft.OSTCExtensions.CustomScriptForLinux v1.5 (see vmext below).
     }
     hardwareProfile: {
       vmSize: virtualMachineSize
+    }
+    diagnosticsProfile: {
+      bootDiagnostics: {
+        enabled: true // managed storage; required for Serial Console
+      }
     }
     storageProfile: {
       osDisk: {
         createOption: 'FromImage'
       }
       imageReference: {
-        publisher: 'thefreebsdfoundation'
-        offer: 'freebsd-14_1'
-        sku: '14_1-release-amd64-gen2-zfs'
+        publisher: freebsdImage.publisher
+        offer: freebsdImage.offer
+        sku: freebsdImage.sku
         version: 'latest'
       }
     }
     networkProfile: {
       networkInterfaces: [
         {
-          id: untrustedNic.outputs.nicId
-          properties:{
+          id: untrustedNic.id
+          properties: {
             primary: true
           }
         }
         {
-          id: trustedNic.outputs.nicId
-          properties:{
+          id: trustedNic.id
+          properties: {
             primary: false
           }
         }
       ]
     }
-    // securityProfile intentionally omitted: FreeBSD 14.1 (thefreebsdfoundation/freebsd-14_1)
-    // does NOT support securityType 'TrustedLaunch'. OPNsense NVAs deploy as Standard Gen2 VMs.
+    // No securityProfile: the FreeBSD marketplace images do not support Trusted Launch.
   }
 }
 
-output untrustedNicIP string = untrustedNic.outputs.nicIP
-output trustedNicIP string = trustedNic.outputs.nicIP
-
-// Bootstrap via CustomScriptForLinux v1.5.
-// opnazure reference (dmauser/opnazure) uses this exact publisher/type/version on FreeBSD 14.1 and it works.
-// Rounds 2-6 failures were: v1.4 Python 2 syntax error, Linux ELF run-command, cloud-init absent on image.
-// v1.5 is Python 3 compatible; shim.sh fix resolves FreeBSD PATH issue seen in v1.4.
-// fileUris downloads configureopnsense.sh; commandToExecute runs it with FreeBSD POSIX sh.
-// Ref: https://github.com/dmauser/opnazure/blob/main/bicep/modules/VM/opnsense.bicep
-resource vmext 'Microsoft.Compute/virtualMachines/extensions@2024-07-01' = if (!empty(bootstrapUri)) {
+// Positional arguments of configureopnsense.sh (keep in sync with the script):
+//   1 URI  2 OpnVersion  3 WALinuxVersion  4 Role  5 TrustedGW  6 LocalIP  7 GLB IP  8 PeerIP  9 PasswordB64
+resource vmext 'Microsoft.Compute/virtualMachines/extensions@2024-07-01' = {
   parent: OPNsense
   name: 'CustomScript'
   location: resourceGroup().location
@@ -142,11 +187,12 @@ resource vmext 'Microsoft.Compute/virtualMachines/extensions@2024-07-01' = if (!
     type: 'CustomScriptForLinux'
     typeHandlerVersion: '1.5'
     autoUpgradeMinorVersion: false
-    settings: {
-      fileUris: [
-        '${bootstrapUri}configureopnsense.sh'
-      ]
-      commandToExecute: 'sh configureopnsense.sh ${bootstrapUri} ${role} ${localIP} ${peerIP} ${glbIP}'
+    settings: {}
+    protectedSettings: {
+      commandToExecute: '/bin/sh -c \'fetch -q "${bootstrapUri}${scriptName}" && exec sh "${scriptName}" "${bootstrapUri}" "${OpnVersion}" "${WALinuxVersion}" "${role}" "${trustedGateway}" "${trustedIP}" "${glbIP}" "${peerIP}" "${OpnSensePasswordB64}"\''
     }
   }
 }
+
+output untrustedNicIP string = untrustedNic.properties.ipConfigurations[0].properties.privateIPAddress
+output trustedNicIP string = trustedNic.properties.ipConfigurations[0].properties.privateIPAddress

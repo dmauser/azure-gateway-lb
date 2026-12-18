@@ -66,9 +66,10 @@ We assume you have some basic knowledge of what GLB is. If not, below are some r
 | `ADMIN_USERNAME` | no | `azureuser` | VM admin username (consumer and provider) |
 | `BASTION_DEPLOY` | no | `false` | Set `true` to deploy Azure Bastion in both resource groups |
 | `OPN_BOOTSTRAP_URI` | no | `https://raw.githubusercontent.com/dmauser/azure-gateway-lb/main/scripts/` | Base URI (with trailing slash) for `configureopnsense.sh` — cloud-init fetches from this URL at first boot. **Must point to a public ref containing your latest script changes.** |
-| `SSH_PUBLIC_KEY` | no | — | [Debug/optional] SSH public key for post-deploy access to the consumer VM via `ssh`. Not required for deployment. |
+| `OPN_VERSION` | no | `26.7` | OPNsense series installed by `opnsense-bootstrap`. Must be built on FreeBSD 15 (26.7 or later). |
+| `OPNSENSE_PASSWORD` | no | `opnsense` | OPNsense `root` password (WebGUI + SSH) on both NVAs; also used as the HA sync password. Strongly recommended. |
 
-> ⚠️ **Marketplace terms:** `thefreebsdfoundation/freebsd-14_4` requires `az vm image terms accept` on each subscription before first deploy. `deploy.azcli` handles this automatically, but some Enterprise Agreement (EA) and CSP subscriptions have policies that prevent third-party marketplace acceptance — contact your Azure administrator if terms acceptance fails.
+> ⚠️ **Marketplace terms:** the FreeBSD 15.1 image (`freebsd:freebsd-15_1:15_1-release-amd64-gen2-zfs`, the same image as [dmauser/opnazure](https://github.com/dmauser/opnazure)) requires `az vm image terms accept` on each subscription before first deploy. `deploy.azcli` handles this automatically, but some Enterprise Agreement (EA) and CSP subscriptions have policies that prevent third-party marketplace acceptance — contact your Azure administrator if terms acceptance fails.
 
 > ⚠️ **`OPN_BOOTSTRAP_URI` must point to pushed code:** The OPNsense NVA VMs fetch `configureopnsense.sh` from this URL at first boot. If you have local changes that haven't been pushed, set `OPN_BOOTSTRAP_URI` to point to your pushed branch before running `deploy.azcli`.
 
@@ -114,11 +115,11 @@ Running `bash deploy.azcli` creates the following resources:
 | Resource | Type | Details |
 |----------|------|---------|
 | `provider-vnet` | Virtual Network | `10.0.0.0/24` with `external` (`/27`), `internal` (`/27`), optional `AzureBastionSubnet` (`/27`) |
-| `provider-nva-glb` | Gateway Load Balancer | HA Ports rule; VXLAN backend (UDP 10800/10801, VNI 800/801); TCP 443 health probe |
+| `provider-nva-glb` | Gateway Load Balancer | Frontend static `10.0.0.36`; HA Ports rule; tunnels Internal VNI 800 / UDP 10800 and External VNI 801 / UDP 10801; TCP 443 health probe |
 | `provider-nva-elb` | External Load Balancer (management) | NAT rules: 50443→443 (primary), 50444→443 (secondary) |
 | `provider-nva-elb-pip` | Public IP | Management access to OPNsense web UI |
-| `provider-nva-primary` | FreeBSD 14.4 Gen2 VM | OPNsense NVA (no Trusted Launch — platform constraint); bootstrapped via cloud-init |
-| `provider-nva-secondary` | FreeBSD 14.4 Gen2 VM | Same as primary; VXLAN peer |
+| `provider-nva-primary` | FreeBSD 15.1 Gen2 VM → OPNsense 26.7 | Converted in place by `opnsense-bootstrap` via the Custom Script extension (same method as dmauser/opnazure). Trusted NIC static at internal subnet host .5 (`10.0.0.37`) |
+| `provider-nva-secondary` | FreeBSD 15.1 Gen2 VM → OPNsense 26.7 | Same as primary; trusted NIC static at `10.0.0.38` |
 | `provider-bastion` | Azure Bastion (optional) | Deployed when `BASTION_DEPLOY=true` |
 
 **GLB chain:** After both sides deploy, `deploy.azcli` links `consumer-elb` frontend (`frontendip1`) to `provider-nva-glb` frontend (`FW`). All traffic through the consumer ELB is redirected to OPNsense for inspection.
@@ -164,23 +165,30 @@ The network diagram below gives you a visualization of the components involved i
 
 #### Traffic flow
 
+Each NVA has two VXLAN interfaces, both from its trusted NIC IP to the GLB frontend (`10.0.0.36`), bridged together in `bridge0`:
+
+| OPNsense interface | Device | GLB tunnel | VNI / UDP port | Carries (verified with tcpdump) |
+|---|---|---|---|---|
+| `glbext` (opt2) | `vxlan1` | External | 801 / 10801 | Packets coming **from the Internet**: inbound requests and replies to outbound flows |
+| `glbint` (opt1) | `vxlan0` | Internal | 800 / 10800 | Packets coming **from the consumer side**: replies of consumer-vm and its outbound requests |
+| `glbbr` (opt3) | `bridge0` | — | — | Bridges the two: what arrives on one tunnel leaves on the other, back to the GLB |
+
+pf filters on the bridge members (`net.link.bridge.pfil_member=1`), so firewall rules on **glbext** and **glbint** decide what passes. Nothing passes until you add rules.
+
 **Inbound traffic**
 
-1) Internet client (1.1.1.1) issues a http request to 2.2.2.2
-2) Consumer ELB intercepts that traffic and forwards it to the Provider GLB. That is possible because Consumer ELB has a chain to the Provider ELB. Example:
+1) Internet client (1.1.1.1) issues an HTTP request to the consumer ELB public IP (2.2.2.2).
+2) The consumer ELB frontend is chained to the provider GLB, so the packet is sent to the GLB first. Example:
 ![consumer-elb-provicer-glb-chain](./media/consumer-elb-chain.png)
-3) Provider GLB has a VXLAN overlay network to the NVA to be inspected. _Vxlan0 interface for the external traffic (Inbound from the Internet)_.
-4) After traffic gets inspected from NVA, traffic is sent back to the GLB. _Vxlan1 interface for the internal traffic_ (Outbound to the Consumer ELB).
-5) Provider GLB sends traffic back to the Consumer ELB.
-6) Consumer ELB delivers traffic back to the backend VM (consumer-vm).
+3) The GLB encapsulates it in VXLAN on the **External** tunnel (VNI 801, UDP 10801): it arrives on **vxlan1 / glbext**, where the inbound rules are evaluated.
+4) The bridge forwards it out of **vxlan0 / glbint** (Internal tunnel, VNI 800) back to the GLB.
+5) The GLB hands it back to the consumer ELB, which delivers it to consumer-vm. The reply comes back on the Internal tunnel (vxlan0) and leaves on the External one (vxlan1).
 
 **Outbound traffic**
 
-1) Consumer-vm sends outbound traffic to the Internet, for example: _curl ipconfig.io_
-2) Consumer ELB intercepts the call and sends traffic to the Provider GLB.
-3) Provider GLB sends traffic to the NVA using _vxlan1 (internal)_.
-4) After traffic gets inspected by the NVA, it sends it back to the Provider GLB using _vxlan0 (external)_.
-5) Provider GLB sends traffic back to the ELB and then sends it out to the Internet.
+1) consumer-vm sends traffic to the Internet, for example `curl ifconfig.io`. The consumer ELB SNATs it to its frontend public IP (the inner source the NVA sees is 2.2.2.2, not the VM private IP).
+2) The chained GLB sends it on the **Internal** tunnel: it arrives on **vxlan0 / glbint**, where the outbound rules are evaluated.
+3) The bridge forwards it out of **vxlan1 / glbext** back to the GLB, which sends it to the Internet. Replies come back on vxlan1 and leave on vxlan0.
 
 #### Inside VXLAN between GLB and backend NVA
 
@@ -338,7 +346,7 @@ az network vnet subnet create --name internal --resource-group $provider_rg --vn
 # 2) Deploy both OPNsense NVA (work on this)
 az deployment group create --name $nva-deploy-$RANDOM --resource-group $provider_rg \
 --template-uri "https://raw.githubusercontent.com/dmauser/azure-gateway-lb/main/bicep/glb-active-active.json" \
---parameters virtualMachineSize=Standard_B2s virtualMachineName=$nva TempUsername=azureuser TempPassword=Msft123Msft123 existingVirtualNetworkName=provider-vnet existingUntrustedSubnet=external existingTrustedSubnet=internal PublicIPAddressSku=Standard \
+--parameters virtualMachineSize=Standard_B2s virtualMachineName=$nva TempUsername=azureuser TempPassword="<temporary FreeBSD password>" existingVirtualNetworkName=provider-vnet existingUntrustedSubnet=external existingTrustedSubnet=internal PublicIPAddressSku=Standard OpnSensePassword="<OPNsense root password>" \
 --no-wait
 
 # 3) Deploy Bastion (Optional) - You can access OPNSense by SSH via Bastion to perform troubleshooting.
@@ -356,7 +364,7 @@ az network bastion create --name provider-bastion --sku basic  --public-ip-addre
     az network public-ip show -g $provider_rg --name provider-nva-elb-pip --query ipAddress -o tsv
     ```
 3. It is recommended you manage only primary and synchronize configuration with secondary.
-4. Default username is: **root** and default password is: **opnsense** (**Please change the password**).
+4. Username **root**; password is `OPNSENSE_PASSWORD` (or the `OpnSensePassword` template parameter). If you left it empty it is **opnsense** (**change it**).
     - Because the deployment is made in HA (primary and secondary) NVAs, make sure to change the HA Configuration Synchronization Settings password too.
     ![](./media/opn-system-ha-settings.png)
 
@@ -453,7 +461,7 @@ The second scenario is for the customer-vm initiating an outbound call to get th
 
 #### Inbound Traffic
 
-1. Create a Firewall Rule under glbext (external vxlan0 interface) to allow traffic to port 80. By enabling logging on the same rule, you can see the traffic over Firewall - Log Files - Live View.
+1. Create a Firewall Rule under glbext (external tunnel, vxlan1) with destination port 80 to allow traffic to port 80. By enabling logging on the same rule, you can see the traffic over Firewall - Log Files - Live View.
 ![firewall-rules-glbext](./media/opn-firewall-rules-glbext-http.png)
 2. Make sure to apply changes and synchronize with settings with provider-nva-secondary by clicking on System: High Availability: Status and clicking in sync. (Note: you can also shut down one of the NVAs if you want to avoid sync whenever you make a change. You can resync later to commit the changes to the secondary).
 ![firewall-rules-sync](./media/opn-firewall-rules-glbext-hasync.png)
@@ -488,7 +496,7 @@ The second scenario is for the customer-vm initiating an outbound call to get th
     consumer-vm:~$ nc -v -z 8.8.8.8 53
     nc: connect to 8.8.8.8 port 53 (tcp) failed: Connection timed out
     ```
-2. Create a Firewall rule under glbint (internal vxlan1 interface) to allow outbound traffic as shown:
+2. Create a Firewall rule under glbint (internal tunnel, vxlan0) to allow outbound traffic as shown:
 ![firewall-rules-glbint](./media/opn-firewall-rules-glbint-all.png)
 3. Re-run the same commands __curl ifconfig.io__ or __nc -v -z 8.8.8.8 53__ and check now if you have connectivity.
 
@@ -578,116 +586,62 @@ sudo cat /var/log/cloud-init-output.log | tail -20
 # Expected: lines including "Setting up nginx" and cloud-init "finished" message
 ```
 
-### Step 4 — OPNsense NVAs deployed (no Trusted Launch)
+### Step 4 — OPNsense NVAs deployed and bootstrapped
 
 ```bash
-az vm show -g "$RG_PROVIDER" -n provider-nva-primary --query 'securityProfile' -o json
-az vm show -g "$RG_PROVIDER" -n provider-nva-secondary --query 'securityProfile' -o json
-# Expected: null (no securityProfile block — FreeBSD 14.4 platform constraint)
+# Custom Script extension result (last lines of configureopnsense.sh output)
+for v in provider-nva-primary provider-nva-secondary; do
+  az vm get-instance-view -g "$RG_PROVIDER" -n $v \
+    --query "instanceView.extensions[0].statuses[0].displayStatus" -o tsv
+done
+# Expected: Provisioning succeeded (each NVA reboots into OPNsense ~1 minute later)
 ```
 
-### Step 5 — OPNsense bootstrap succeeded on both NVAs
+### Step 5 — OPNsense WebGUI reachable
 
 ```bash
-# SSH into primary NVA via Bastion (if deployed):
-provider_elb_pip=$(az network public-ip show \
-    -g "$RG_PROVIDER" --name provider-nva-elb-pip --query ipAddress -o tsv)
-echo "Provider ELB PIP: $provider_elb_pip"
-# Access OPNsense web UI at: https://$provider_elb_pip:50443 (primary)
-#                             https://$provider_elb_pip:50444 (secondary)
-
-# If Bastion is deployed, SSH to primary:
-az network bastion ssh \
-    --name provider-bastion \
-    --resource-group "$RG_PROVIDER" \
-    --target-resource-id "$(az vm show -g "$RG_PROVIDER" -n provider-nva-primary --query id -o tsv)" \
-    --auth-type ssh-key \
-    --username root \
-    --ssh-key ~/.ssh/id_rsa
-
-# On the NVA — check bootstrap sentinel:
-cat /var/run/opnsense-bootstrap-done
-# Expected: bootstrap-ok-<ISO8601Z timestamp>
-# If absent: check /var/run/opnsense-bootstrap-failed and /var/log/opnsense-bootstrap.log
-
-# Verify OPNsense config was applied:
-grep -i hostname /usr/local/etc/config.xml
-# Expected: OPNsense-Primary (or OPNsense-Secondary)
+provider_elb_pip=$(az network public-ip show -g "$RG_PROVIDER" --name provider-nva-elb-pip --query ipAddress -o tsv)
+echo "Primary:   https://$provider_elb_pip:50443"
+echo "Secondary: https://$provider_elb_pip:50444"
+# Lobby > Dashboard should show OPNsense 26.7.x on FreeBSD 15.1, hostname OPNsense-Primary / OPNsense-Secondary
 ```
 
 ### Step 6 — GLB chain is established
 
 ```bash
-az network lb frontend-ip show \
-    -g "$RG_CONSUMER" \
-    --lb-name consumer-elb \
-    --name frontendip1 \
-    --query gatewayLoadBalancer.id \
-    -o tsv
-# Expected: non-empty resource ID:
-# /subscriptions/.../resourceGroups/glb-provider-rg/.../provider-nva-glb/frontendIPConfigurations/FW
-# Empty output = chain not established; re-run GLB chain step from deploy.azcli
+az network lb frontend-ip show -g "$RG_CONSUMER" --lb-name consumer-elb --name frontendip1 \
+    --query gatewayLoadBalancer.id -o tsv
+# Expected: .../providers/Microsoft.Network/loadBalancers/provider-nva-glb/frontendIPConfigurations/FW
 ```
 
-### Step 7 — VXLAN end-to-end proof (tcpdump)
+### Step 7 — VXLAN data path (tcpdump on the NVA)
 
-> **This is the required validation.** An nginx HTTP response alone is not sufficient — it can succeed via direct routing if the GLB chain is bypassed. The tcpdump below proves traffic is encapsulated and flowing through the OPNsense VXLAN tunnel.
+SSH to an NVA (Bastion, or a temporary inbound NAT rule on `provider-nva-elb` to port 22; the root shell is csh, so run `/bin/sh` first) and check the tunnels:
 
-**Terminal 1 — Generate traffic continuously:**
-
-```bash
-consumer_pip=$(az network public-ip show \
-    -g "$RG_CONSUMER" --name consumer-elb-pip --query ipAddress -o tsv)
-while true; do curl -s http://$consumer_pip > /dev/null; sleep 1; done
+```sh
+ifconfig vxlan0   # vxlan vni 800 local 10.0.0.37:10800 remote 10.0.0.36:10800, mtu 1500
+ifconfig vxlan1   # vxlan vni 801 local 10.0.0.37:10801 remote 10.0.0.36:10801, mtu 1500
+ifconfig bridge0  # member: vxlan0, member: vxlan1
+ifconfig hn1      # mtu 4000 (room for the 50-byte VXLAN header)
 ```
 
-**Terminal 2 — SSH into OPNsense primary NVA and capture VXLAN:**
+Then capture while you `curl` the consumer ELB public IP from the Internet:
 
-```bash
-# (SSH to NVA via Bastion or SSH NAT — see Step 5 above)
-
-# Capture VXLAN encapsulated UDP traffic on any interface:
-tcpdump -nn -i any "udp port 10800 or udp port 10801"
+```sh
+tcpdump -nn -i hn1 'udp port 10800 or udp port 10801'
+# 10.0.0.36.62190 > 10.0.0.37.10801: UDP   <- inbound request on the External tunnel
+tcpdump -nn -i vxlan1 tcp port 80   # request arrives here first (glbext)...
+tcpdump -nn -i vxlan0 tcp port 80   # ...and leaves here (glbint), back to the GLB
 ```
 
-**Expected output (PASS):**
+Expected results, as validated on a live deployment:
 
-```
-14:23:01.123456 IP 10.0.0.4.XXXXX > 10.0.0.36.10800: UDP, length 78
-14:23:01.124001 IP 10.0.0.36.10801 > 10.0.0.4.XXXXX: UDP, length 78
-```
+| Test | No rules (default) | After rules: glbext pass TCP 80, glbint pass any |
+|---|---|---|
+| `curl http://<consumer ELB PIP>` | times out (SYN seen on vxlan1, dropped by pf) | `Test Website on consumer-vm` |
+| From consumer-vm: `curl ifconfig.io` | times out (SYN seen on vxlan0, dropped) | returns the consumer ELB public IP |
 
-Packets arriving on UDP 10800 (inbound VXLAN from GLB) and departing on UDP 10801 (outbound VXLAN
-returning to GLB) confirm that traffic is being encapsulated and flowing through the NVA.
-
-**Alternative — capture at the vxlan interface level:**
-
-```bash
-tcpdump -nn -i vxlan0   # inbound (Internet → NVA via GLB)
-tcpdump -nn -i vxlan1   # outbound (NVA → consumer backend via GLB)
-```
-
-**Validate nginx response is via GLB chain:**
-
-```bash
-# With traffic running and GLB chain active, this should return the expected page:
-curl http://$consumer_pip
-# Expected: Test Website on consumer-vm
-
-# To prove GLB is in path, temporarily remove chain and verify timeout:
-az network lb frontend-ip update \
-    -g "$RG_CONSUMER" --name frontendip1 --lb-name consumer-elb \
-    --public-ip-address consumer-elb-pip --gateway-lb "" --output none
-curl --max-time 5 http://$consumer_pip
-# Expected: timeout (OPNsense not configured to forward without chain)
-
-# Restore the chain:
-glbfeid=$(az network lb frontend-ip show \
-    -g "$RG_PROVIDER" --lb-name provider-nva-glb --name FW --query id -o tsv)
-az network lb frontend-ip update \
-    -g "$RG_CONSUMER" --name frontendip1 --lb-name consumer-elb \
-    --public-ip-address consumer-elb-pip --gateway-lb "$glbfeid" --output none
-```
+The GLB spreads flows across both NVAs (5-tuple hash), so add the rules on both, or on the Primary and sync with System > High Availability.
 
 See also: [`docs/troubleshooting.md`](./docs/troubleshooting.md) for detailed VXLAN debugging and
 [`docs/troubleshooting-freebsd-on-azure.md`](./docs/troubleshooting-freebsd-on-azure.md).
@@ -698,25 +652,32 @@ See also: [`docs/troubleshooting.md`](./docs/troubleshooting.md) for detailed VX
 
 ### FreeBSD / OPNsense on Azure
 
+Same constraints as [dmauser/opnazure](https://github.com/dmauser/opnazure) (found by real deployments):
+
 | Constraint | Detail |
 |------------|--------|
-| **No Trusted Launch** | `thefreebsdfoundation/freebsd-14_4` is not on Azure's TL allowlist. Setting `securityType: 'TrustedLaunch'` on OPNsense VMs causes `BadRequest`. OPNsense deploys as Standard Gen2. |
-| **No Azure VM extensions** | `Microsoft.OSTCExtensions.CustomScriptForLinux` uses Python 2 (broken on FreeBSD Python 3). `Microsoft.Azure.Extensions.CustomScript` and `RunCommandLinux` are Linux ELF binaries (cannot execute). No FreeBSD extensions exist in Azure Marketplace. |
-| **Cloud-init only for bootstrap** | `thefreebsdfoundation` images ship with cloud-init pre-installed. All first-boot configuration is via `osProfile.customData`. |
-| **`fetch`, not `curl`** | FreeBSD base has `/usr/bin/fetch`. `curl` is a port, not installed by default. All scripts must use `fetch` for HTTP downloads. |
-| **`python3`, not `python`** | FreeBSD 14.4 has `python3`/`python3.11` only. No `python` symlink in PATH. All scripts must call `python3` directly. |
-| **Marketplace terms per subscription** | `az vm image terms accept` required before first deploy on any subscription. `deploy.azcli` handles this automatically. EA/CSP subs may restrict marketplace purchases. |
-| **Image SKU** | Current: `thefreebsdfoundation/freebsd-14_4/14_4-release-amd64-gen2-ufs`. Verify before pinning a different version. |
+| **Image** | `freebsd:freebsd-15_1:15_1-release-amd64-gen2-zfs`. Use a current minor release: on first boot an EOL image runs a long `freebsd-update` and the VM fails with `OSProvisioningTimedOut` (why FreeBSD 14.1 no longer works). |
+| **OPNsense version** | `opnsense-bootstrap` only installs a series built on the VM's FreeBSD major version: FreeBSD 15 needs OPNsense **26.7+** (`OPN_VERSION`). 25.x/26.1 cannot be installed. |
+| **Custom Script extension 1.x only** | FreeBSD only runs `Microsoft.OSTCExtensions/CustomScriptForLinux` 1.5. It fails on Python ≥ 3.12 (`imp`) and with `fileUris` on Python ≥ 3.11 (`'rU'` mode), so the command `fetch`es the script itself, wrapped in `/bin/sh -c`. |
+| **No Trusted Launch** | FreeBSD marketplace images do not support `securityType: TrustedLaunch`. NVAs deploy as Standard Gen2. |
+| **Marketplace terms per subscription** | `az vm image terms accept` (done by `deploy.azcli`) or `AcceptFreeBSDTerms=true` in the template. EA/CSP subscriptions may restrict marketplace purchases. |
 
-Full details: [`docs/troubleshooting-freebsd-on-azure.md`](./docs/troubleshooting-freebsd-on-azure.md)
+### GLB / VXLAN
+
+| Constraint | Detail |
+|------------|--------|
+| **Static trusted addressing** | GLB frontend = internal subnet host .4 (`10.0.0.36`), Primary = .5 (`.37`), Secondary = .6 (`.38`), computed with `cidrHost()` and set as static IPs. The VXLAN endpoints and HA sync peer are written into the OPNsense config at deploy time. |
+| **MTU** | Microsoft requires NVA MTU ≥ 1550 for GLB. `hn1` runs at 4000; `vxlan0`/`vxlan1`/`bridge0` at 1500 (bridge members must share one MTU). |
+| **Filtering** | `net.link.bridge.pfil_member` stays at the default `1` so glbext/glbint rules apply. Setting it to 0 passes everything unfiltered. |
+| **Boot safeguard** | `/usr/local/etc/rc.syshook.d/start/25-glb-vxlan` re-asserts tunnels, ports, MTU and bridge members at every boot. |
 
 ### OPNsense Bootstrap
 
 | Constraint | Detail |
 |------------|--------|
-| **`OPN_BOOTSTRAP_URI` must be pushed** | NVAs fetch `configureopnsense.sh` from GitHub at first boot. Unpushed local changes will not be picked up. |
-| **No SSH NAT rule by default** | Current Bicep only exposes port 443 (50443/50444). Deploy with `BASTION_DEPLOY=true` for SSH access to NVAs. |
-| **Reboot after bootstrap** | `configureopnsense.sh` schedules a reboot. SSH sessions will drop; reconnect after ~2 minutes. |
+| **`OPN_BOOTSTRAP_URI` must be reachable** | NVAs fetch `configureopnsense.sh` and the config XMLs over HTTP at first boot. Unpushed local changes are not picked up: point it at a pushed branch (or any web host with the `scripts/` files). |
+| **No SSH NAT rule by default** | Only 443 is exposed (50443/50444). Use Bastion (`BASTION_DEPLOY=true`) or add a temporary NAT rule for SSH. |
+| **Reboot after bootstrap** | The deployment completes when the script ends; each NVA reboots into OPNsense ~1 minute later. Allow ~5 minutes before testing. |
 
 ---
 

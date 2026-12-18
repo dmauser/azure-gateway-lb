@@ -26,6 +26,10 @@
 
 set -euo pipefail
 
+# Git Bash on Windows rewrites arguments that start with "/" (e.g. Azure resource IDs)
+# into Windows paths; disable that. No effect on Linux / Cloud Shell.
+export MSYS_NO_PATHCONV=1
+
 # ==============================================================================
 # --- Preflight checks ---
 # ==============================================================================
@@ -34,15 +38,14 @@ az account show >/dev/null 2>&1 || { echo "ERROR: Run 'az login' first." >&2; ex
 
 az bicep version >/dev/null 2>&1 || az bicep install
 
-# Accept FreeBSD 14.1 marketplace terms — idempotent (safe to re-run; returns accepted: true on repeat runs).
-# Publisher/offer/plan match the image reference in bicep/modules/VM/opnsense-vm-active-active.bicep.
-# Pivot A (2026-05-09): switched from freebsd-14_4 (no cloud-init, all extensions fail) to freebsd-14_1
-# which is the exact image used by dmauser/opnazure with CustomScriptForLinux v1.5.
-# Required once per subscription; without this, OPNsense VM deployment fails with "MarketplacePurchaseEligibilityFailed".
+# Accept the FreeBSD 15.1 marketplace terms (idempotent). Same image as dmauser/opnazure:
+# freebsd:freebsd-15_1:15_1-release-amd64-gen2-zfs. OPNsense 26.7+ is built on FreeBSD 15,
+# and opnsense-bootstrap only installs a series built on the VM's FreeBSD major version.
+# Without accepted terms the NVA deployment fails with "MarketplacePurchaseEligibilityFailed".
 az vm image terms accept \
-    --publisher thefreebsdfoundation \
-    --offer freebsd-14_1 \
-    --plan 14_1-release-amd64-gen2-zfs \
+    --publisher freebsd \
+    --offer freebsd-15_1 \
+    --plan 15_1-release-amd64-gen2-zfs \
     --output none
 
 # ==============================================================================
@@ -83,6 +86,8 @@ RG_PROVIDER="${RG_PROVIDER:-glb-provider-rg}"
 ADMIN_USERNAME="${ADMIN_USERNAME:-azureuser}"
 BASTION_DEPLOY="${BASTION_DEPLOY:-false}"
 OPN_BOOTSTRAP_URI="${OPN_BOOTSTRAP_URI:-https://raw.githubusercontent.com/dmauser/azure-gateway-lb/main/scripts/}"
+OPN_VERSION="${OPN_VERSION:-26.7}"
+OPNSENSE_PASSWORD="${OPNSENSE_PASSWORD:-}"
 
 # Derived variables
 consumer_rg="$RG_CONSUMER"
@@ -101,7 +106,7 @@ nva=provider-nva
 
 # My public IP — used to restrict SSH access to Azure VMs from your IP only
 # Replace mypip manually if curl fails (e.g. in Cloud Shell behind proxy): mypip="1.1.1.1"
-mypip=$(curl -4 ifconfig.io -s)
+mypip=$(curl -4 -s ifconfig.io | tr -d '\r')
 
 # ==============================================================================
 # --- Subscription selection ---
@@ -305,7 +310,7 @@ az network vnet subnet create \
 # TempPassword is used only during initial OPNsense bootstrap — not retained post-deployment.
 # Post-deploy: access OPNsense via provider-nva-elb Public IP on port 50443 (primary), 50444 (secondary).
 # It is recommended to manage only primary and synchronize configuration with secondary via OPNsense HA sync.
-# Default OPNsense credentials: root / opnsense
+# OPNsense credentials: root / $OPNSENSE_PASSWORD (default "opnsense" when unset).
 temp_password="GlbLab$(openssl rand -hex 6)Az1!"
 
 az deployment group create \
@@ -322,9 +327,12 @@ az deployment group create \
         existingTrustedSubnet=internal \
         PublicIPAddressSku=Standard \
         bootstrapUri="$OPN_BOOTSTRAP_URI" \
+        OpnVersion="$OPN_VERSION" \
+        OpnSensePassword="$OPNSENSE_PASSWORD" \
+        AcceptFreeBSDTerms=false \
     --output none
-# Deployment blocks until complete — OPNsense VMs are up and cloud-init is queued at first boot.
-# bsdcloudinit will execute configureopnsense.sh during first boot; no post-deploy remote-exec needed.
+# The deployment ends when configureopnsense.sh finishes on both NVAs (Custom Script extension);
+# each NVA then reboots into OPNsense about 1 minute later (allow ~5 minutes before testing).
 
 # Get provider-nva-elb Public IP to manage both OPNsense instances
 echo "Provider NVA ELB Public IP (use port 50443 for primary, 50444 for secondary management):"
@@ -394,7 +402,7 @@ glbfeid=$(az network lb frontend-ip show \
     --lb-name provider-nva-glb \
     --name FW \
     --query id \
-    --output tsv)
+    --output tsv | tr -d '\r')  # strip CR: az on Windows/Git Bash emits CRLF
 echo "GLB Frontend IP Config ID: $glbfeid"
 
 # If provider and consumer are in different subscriptions, switch to consumer sub here:
@@ -430,7 +438,7 @@ consumerelbpip=$(az network public-ip show \
     -g "$consumer_rg" \
     --name consumer-elb-pip \
     --query ipAddress \
-    -o tsv)
+    -o tsv | tr -d '\r')
 
 echo ""
 echo "=== Deployment complete ==="
