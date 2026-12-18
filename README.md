@@ -667,7 +667,7 @@ Same constraints as [dmauser/opnazure](https://github.com/dmauser/opnazure) (fou
 | Constraint | Detail |
 |------------|--------|
 | **Static trusted addressing** | GLB frontend = internal subnet host .4 (`10.0.0.36`), Primary = .5 (`.37`), Secondary = .6 (`.38`), computed with `cidrHost()` and set as static IPs. The VXLAN endpoints and HA sync peer are written into the OPNsense config at deploy time. |
-| **MTU** | Microsoft requires NVA MTU ≥ 1550 for GLB. `hn1` runs at 4000; `vxlan0`/`vxlan1`/`bridge0` at 1500 (bridge members must share one MTU). |
+| **MTU** | Microsoft requires NVA MTU ≥ 1550 for GLB. Both NICs (`hn0`, `hn1`) run at 4000; `vxlan0`/`vxlan1`/`bridge0` at 1500 (bridge members must share one MTU). |
 | **Filtering** | `net.link.bridge.pfil_member` stays at the default `1` so glbext/glbint rules apply. Setting it to 0 passes everything unfiltered. |
 | **Boot safeguard** | `/usr/local/etc/rc.syshook.d/start/25-glb-vxlan` re-asserts tunnels, ports, MTU and bridge members at every boot. |
 

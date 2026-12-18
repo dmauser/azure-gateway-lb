@@ -272,6 +272,7 @@
       <descr/>
       <enable>1</enable>
       <spoofmac/>
+      <mtu>4000</mtu>
       <blockbogons>1</blockbogons>
       <ipaddr>dhcp</ipaddr>
       <dhcphostname/>

@@ -26,8 +26,8 @@
 #   A packet arriving on one tunnel is bridged out of the other one back to the GLB.
 #   pf filters on the bridge members (net.link.bridge.pfil_member=1, the default), so
 #   rules on glbint / glbext decide what passes. Nothing passes until you add rules.
-#   MTU: inner frames are 1500 bytes, the VXLAN outer packet is 1550, so the trusted NIC
-#   (hn1) runs at MTU 4000 and the vxlan/bridge interfaces at 1500 (bridge members must
+#   MTU: inner frames are 1500 bytes, the VXLAN outer packet is 1550, so both NICs
+#   (hn0, hn1) run at MTU 4000 and the vxlan/bridge interfaces at 1500 (bridge members must
 #   share one MTU; the FreeBSD vxlan default of 1450 would drop full-size frames).
 #
 # Exits non-zero (failing the extension and the deployment) on a bad argument, a failed
@@ -187,8 +187,9 @@ echo 'service static_arp start' >> /usr/local/etc/rc.syshook.d/start/20-freebsd
 # the vxlans were skipped because hn1 had no address yet when they were configured.
 cat > /usr/local/etc/rc.syshook.d/start/25-glb-vxlan <<EOL
 #!/bin/sh
-# GLB VXLAN data path: hn1 MTU 4000, vxlan0 (VNI 800/10800) + vxlan1 (VNI 801/10801)
+# NIC MTU 4000 on hn0 (untrusted) and hn1 (trusted). GLB VXLAN data path: vxlan0 (VNI 800/10800) + vxlan1 (VNI 801/10801)
 # from ${LOCAL_IP} to GLB ${GLB_IP}, both bridged in bridge0 at MTU 1500.
+ifconfig hn0 mtu 4000
 ifconfig hn1 mtu 4000
 for t in "0 800 10800" "1 801 10801"; do
     set -- \$t

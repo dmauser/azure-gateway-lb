@@ -23,6 +23,7 @@ The GLB encapsulates from its **frontend IP** (`10.0.0.36`), not from `168.63.12
 | glbext (opt2) | `vxlan1` | External | 801 | 10801 | `vxlan vni 801 local 10.0.0.37:10801 remote 10.0.0.36:10801`, mtu 1500 |
 | glbbr (opt3) | `bridge0` | — | — | — | `member: vxlan0`, `member: vxlan1`, mtu 1500 |
 | LAN | `hn1` | — | — | — | mtu 4000 (VXLAN adds 50 bytes; Microsoft requires ≥ 1550) |
+| WAN | `hn0` | — | — | — | mtu 4000 (management / untrusted NIC, not in the VXLAN path) |
 
 `net.link.bridge.pfil_member=1` (default): pf filters each packet on the member it enters,
 so rules on glbext / glbint decide what passes.
