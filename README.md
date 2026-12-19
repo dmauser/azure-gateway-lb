@@ -38,7 +38,9 @@ This hands-on lab builds a complete **Gateway Load Balancer (GLB)** environment.
 - How GLB delivers traffic to NVAs over **two VXLAN tunnels** (External VNI 801, Internal VNI 800), and which direction uses which.
 - How to **filter inbound and outbound** traffic with OPNsense rules on the tunnel interfaces.
 - How to keep an **active-active NVA pair** consistent with HA configuration sync.
-- How to **prove all of it with tcpdump** on the NVA.
+- How the pair **survives losing an NVA**, and how to watch that from Azure Monitor.
+- How to **tighten rules with aliases**, and how to **prove all of it** with tcpdump or the GUI packet capture.
+- How **one NVA pair serves several consumers**, how to run **Suricata IDS/IPS** on the tunnels, and why the NICs need **MTU 4000**.
 
 **New to GLB?** These are good primers:
 [Microsoft Learn: Gateway Load Balancer](https://learn.microsoft.com/azure/load-balancer/gateway-overview) ·
@@ -493,6 +495,109 @@ az network lb frontend-ip update -g "$RG_CONSUMER" --lb-name consumer-elb --name
   --public-ip-address consumer-elb-pip --gateway-lb "$glbfeid" --output none
 ```
 
+<a id="ex7"></a>
+
+### Exercise 7 — Lose an NVA (high availability)
+
+The GLB probes each NVA on TCP 443 every 5 seconds. When one stops answering, the GLB sends all new flows to the healthy one. You change nothing on the consumer side.
+
+1. Start a request loop in one terminal and leave it running:
+
+   ```bash
+   while true; do echo "$(date +%T) $(curl -s -m 2 -o /dev/null -w '%{http_code}' http://$consumer_pip)"; sleep 0.5; done
+   ```
+
+2. In a second terminal, **power off the secondary NVA without a clean shutdown**, which simulates a crash:
+
+   ```bash
+   az vm stop -g "$RG_PROVIDER" -n provider-nva-secondary --skip-shutdown
+   ```
+
+   ✅ Expected: a few requests return `000` for about 5–10 seconds (flows that were hashed to the secondary when it died), then **every request returns `200`** from the primary. In the validation run, 3 of 310 requests failed, all within 7 seconds of the power-off.
+
+3. Bring it back:
+
+   ```bash
+   az vm start -g "$RG_PROVIDER" -n provider-nva-secondary
+   ```
+
+   ✅ OPNsense boots in 1–2 minutes, the probe turns healthy, and the GLB spreads flows across both NVAs again. Expect at most one or two failed requests while it rejoins (1 of 238 in the validation run). The rules you synced in Exercises 3–4 are still there after the reboot.
+
+<a id="ex8"></a>
+
+### Exercise 8 — Watch it from Azure Monitor
+
+The GLB reports the same story from the platform side. Run these during or after Exercise 7:
+
+```bash
+glb_id=$(az network lb show -g "$RG_PROVIDER" -n provider-nva-glb --query id -o tsv)
+
+# Health Probe Status per NVA (100 = healthy, 0 = down), last 5 minutes
+az monitor metrics list --resource "$glb_id" --metric DipAvailability \
+  --filter "BackendIPAddress eq '*'" --aggregation Average --interval PT1M --offset 10m \
+  --query "value[0].timeseries[].{backend:metadatavalues[0].value, last5min:data[-5:].average}" -o json
+
+# Data Path Availability of the GLB frontend
+az monitor metrics list --resource "$glb_id" --metric VipAvailability \
+  --aggregation Average --interval PT1M --offset 10m --query "value[0].timeseries[].data[-5:].average" -o tsv
+```
+
+What the validation run showed during Exercise 7:
+
+| Backend | Before | Secondary powered off | After `az vm start` |
+|---|---|---|---|
+| `10.0.0.37` (primary) | 100 | **100** | 100 |
+| `10.0.0.38` (secondary) | 100 | **0** | 67 for one minute, then 100 |
+
+In the portal, open **provider-nva-glb ▸ Monitoring ▸ Metrics**, select **Health Probe Status** (Avg), and click **Apply splitting** by **Backend IP Address** to get the same chart. Metrics arrive 1–3 minutes late, so allow for that. Microsoft recommends alerting on Health Probe Status split by backend IP: see [Load Balancer diagnostics](https://learn.microsoft.com/azure/load-balancer/load-balancer-standard-diagnostics).
+
+<a id="ex9"></a>
+
+### Exercise 9 — Allow only your IP (aliases)
+
+Exercise 3 allowed HTTP from anywhere. Now limit it to one source, using an alias you can reuse in other rules.
+
+1. On the primary, open **Firewall ▸ Aliases**, click **+**, and create:
+   - **Name:** `my_ip` · **Type:** `Host(s)` · **Content:** your public IP (`curl -4 ifconfig.io`)
+
+   Click **Save**, then **Apply**.
+
+   ![alias](./media/opn-firewall-alias-my-ip.png)
+
+2. In **Firewall ▸ Rules**, click the ✏️ (edit) button on **Allow HTTP to the consumer app**, set **Source** to `my_ip`, **Save**, **Apply**, and sync to the secondary (**System ▸ High Availability ▸ Status**).
+
+   ![rule with alias](./media/opn-firewall-rules-glbext-alias.png)
+
+3. Test from both sides:
+   - From your machine: `curl http://$consumer_pip` ✅ still returns the page.
+   - From anywhere else, for example **Azure Cloud Shell**, a phone hotspot, or another VM: ⏱️ times out.
+
+4. In **Firewall ▸ Log Files ▸ Live View**, type the other source's IP in **Quick search**. Its SYNs arrive on **glbext** and hit **Default deny / state violation rule**.
+
+   ![blocked in Live View](./media/opn-firewall-live-view-blocked.png)
+
+> [!NOTE]
+> Aliases sync to the secondary along with the rules (**Aliases** is in the default HA sync list), so one sync covers both.
+
+<a id="ex10"></a>
+
+### Exercise 10 — Capture packets from the GUI
+
+This is Exercise 5 without SSH: OPNsense can capture on any interface, including the VXLAN tunnels, and give you a Wireshark file.
+
+1. Open **Interfaces ▸ Diagnostics ▸ Packet Capture**. Set **Interface** to both `vxlan1 [glbext]` and `vxlan0 [glbint]`, **Protocol** `TCP`, **Port** `80`, then click **Start**.
+
+   ![capture setup](./media/opn-packet-capture-setup.png)
+
+2. Send a few requests: `for i in $(seq 10); do curl -s -o /dev/null http://$consumer_pip; done`. Some flows land on the secondary, so send more than one.
+3. Open the **Jobs** tab, click ⏹ (**stop capture**), then 📄 (**view capture**).
+
+   ![capture view](./media/opn-packet-capture-view.png)
+
+   ✅ The view lists each interface's packets in turn. Every packet appears **on both tunnels**, about 20 µs apart: in on `vxlan1/glbext`, out on `vxlan0/glbint`. Replies take the reverse path. The client's address is unchanged; the image shows it as `x.x.x.x`.
+
+4. Click ☁️ (**download capture**). You get a `.zip` with one `.pcap` per interface (`…_vxlan1.pcap`, `…_vxlan0.pcap`) to open in Wireshark.
+
 <a id="ex11"></a>
 
 ### Exercise 11 — Add a second consumer to the same GLB
@@ -683,6 +788,8 @@ So the lab sets:
 | `ssh -p 50000` to consumer-vm | ⏱️ times out | ⏱️ times out until you allow **TCP 50000** on glbext |
 | Rule on the primary only, no sync | — | ⚠️ about 50% success (flows hashed to the secondary are dropped) |
 | Chain removed | ✅ direct to consumer-vm; the NVAs see no packets | ✅ same |
+| Secondary NVA powered off | — | ✅ a few failures for ~5–10 s, then 100% on the primary |
+| Source restricted to `my_ip` alias | — | ✅ your IP passes; other sources hit Default deny on glbext |
 | Second consumer chained to the same `FW` ([Ex 11](#ex11)) | ⏱️ times out | ✅ both apps answer through the same NVA pair; a rule on the consumer's ELB IP isolates one app |
 | Suricata on glbext/glbint ([Ex 12](#ex12)) | — | ✅ IDS (PCAP): Nikto and BlackSun alerts · ✅ IPS (Netmap) + drop policy: `blocked`, once rules are downloaded on **both** NVAs |
 | `hn1` MTU set to 1500 on one NVA ([Ex 13](#ex13)) | — | ⚠️ small responses OK; 1 MB downloads stall at 0 bytes on flows hashed to that NVA |
