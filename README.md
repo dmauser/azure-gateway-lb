@@ -24,7 +24,7 @@ This hands-on lab builds a complete **Gateway Load Balancer (GLB)** environment.
 | ✅ | [Prerequisites](#prerequisites) | What you need before you start |
 | 🚀 | [Quick start](#quick-start) | One-command deployment (recommended) |
 | 🧭 | [Other ways to deploy](#other-ways-to-deploy) | Deploy to Azure button · step-by-step CLI |
-| 🧪 | [Lab walkthrough](#lab-walkthrough) | Six exercises, each with its expected result |
+| 🧪 | [Lab walkthrough](#lab-walkthrough) | Thirteen exercises, each with its expected result |
 | 📚 | [Reference](#reference) | Settings, resources, addressing, constraints |
 | 🧹 | [Cleanup](#cleanup) | Remove everything |
 
@@ -493,6 +493,187 @@ az network lb frontend-ip update -g "$RG_CONSUMER" --lb-name consumer-elb --name
   --public-ip-address consumer-elb-pip --gateway-lb "$glbfeid" --output none
 ```
 
+<a id="ex11"></a>
+
+### Exercise 11 — Add a second consumer to the same GLB
+
+One GLB frontend can serve **many** consumers. Each consumer chains its own public frontend to `provider-nva-glb/FW`, and the same NVA pair inspects all of them. The consumers don't need peering, unique address space or even the same subscription. This second consumer reuses `10.0.0.0/24` on purpose.
+
+1. Build `consumer2` (VNet, NSG, public LB, nginx VM) with the same Bicep template the Quick start uses (about 5 minutes):
+
+   ```bash
+   RG_CONSUMER2=${RG_CONSUMER2:-glb-consumer2-rg}
+   LOCATION=${LOCATION:-westus2}
+   read -sp 'consumer2-vm password: ' ADMIN_PASSWORD && echo
+
+   az group create -n "$RG_CONSUMER2" -l "$LOCATION" -o none
+   az network vnet create -g "$RG_CONSUMER2" -n consumer-vnet --address-prefixes 10.0.0.0/24 \
+     --subnet-name vmsubnet --subnet-prefix 10.0.0.0/27 -o none
+   az network nsg create -g "$RG_CONSUMER2" -n consumer-nsg -o none
+   az network nsg rule create -g "$RG_CONSUMER2" --nsg-name consumer-nsg -n allow-http --priority 101 \
+     --direction Inbound --access Allow --protocol Tcp --destination-port-ranges 80 -o none
+   az network vnet subnet update -g "$RG_CONSUMER2" --vnet-name consumer-vnet -n vmsubnet \
+     --network-security-group consumer-nsg -o none
+
+   az network public-ip create -g "$RG_CONSUMER2" -n consumer2-elb-pip --sku Standard --allocation-method Static -o none
+   az network lb create -g "$RG_CONSUMER2" -n consumer2-elb --sku Standard --public-ip-address consumer2-elb-pip \
+     --frontend-ip-name frontendip1 --backend-pool-name vmbackend -o none
+   az network lb probe create -g "$RG_CONSUMER2" --lb-name consumer2-elb -n httpprobe --protocol tcp --port 80 -o none
+   az network lb rule create -g "$RG_CONSUMER2" --lb-name consumer2-elb -n http-lb-rule --protocol Tcp \
+     --frontend-ip-name frontendip1 --backend-pool-name vmbackend --probe-name httpprobe \
+     --frontend-port 80 --backend-port 80 -o none
+
+   az deployment group create -g "$RG_CONSUMER2" -n consumer2-vm-deploy --template-file bicep/consumer-vm.bicep \
+     --parameters adminUsername=azureuser adminPassword="$ADMIN_PASSWORD" virtualMachineName=consumer2-vm -o none
+   az network nic ip-config address-pool add -g "$RG_CONSUMER2" --nic-name consumer2-vm-nic \
+     --ip-config-name ipconfig1 --lb-name consumer2-elb --address-pool vmbackend -o none
+   # The shared cloud-init writes "consumer-vm"; give the second app its own page
+   az vm run-command invoke -g "$RG_CONSUMER2" -n consumer2-vm --command-id RunShellScript \
+     --scripts "cloud-init status --wait >/dev/null; echo 'Test Website on consumer2-vm' > /var/www/html/index.html" -o none
+
+   consumer2_pip=$(az network public-ip show -g "$RG_CONSUMER2" -n consumer2-elb-pip --query ipAddress -o tsv)
+   curl http://$consumer2_pip     # Test Website on consumer2-vm (not chained yet)
+   ```
+
+2. Chain it to the **same** GLB frontend:
+
+   ```bash
+   glbfeid=$(az network lb frontend-ip show -g "$RG_PROVIDER" --lb-name provider-nva-glb --name FW --query id -o tsv)
+   az network lb frontend-ip update -g "$RG_CONSUMER2" --lb-name consumer2-elb --name frontendip1 \
+     --public-ip-address consumer2-elb-pip --gateway-lb "$glbfeid" -o none
+   ```
+
+3. Test both apps. With the Exercise 3 and 4 rules in place, both answer straight away: `glbext TCP 80` doesn't name a destination, so it covers every consumer.
+
+   ```bash
+   for ip in $consumer_pip $consumer2_pip; do
+     echo -n "$ip: "; for i in $(seq 10); do curl -s -m 3 -o /dev/null -w "%{http_code} " http://$ip; done; echo
+   done
+   ```
+
+   ✅ `200` ten times for each app. Both are inspected by the same two NVAs.
+
+4. **Tell the flows apart.** The NVA sees the original packet inside the tunnel, so the **destination is each consumer's ELB public IP** (`$consumer_pip` or `$consumer2_pip`). That address is the per-consumer handle for rules, captures and logs. To prove it, add a glbext rule **above** the generic one: **Action** `Block`, **Protocol** `TCP`, **Destination** `<consumer2_pip>/32`, **Destination port** `80`, **Log** ✔, description `Block HTTP to consumer2`. Then **Apply** and sync.
+
+   ![Per-consumer rule](./media/opn-ex11-per-consumer-rule.png)
+
+   ✅ consumer1 still returns `200` and consumer2 now times out (`000`) on every request: one NVA pair with a different policy for each consumer. In **Firewall ▸ Log Files ▸ Live View**, search `HTTP to`: the **Destination** column shows which app each flow belongs to, and the **Label** shows which rule matched it.
+
+   ![Two consumers in Live View](./media/opn-ex11-liveview-two-consumers.png)
+
+5. Delete the block rule, **Apply** and sync. Keep consumer2 for now if you plan to do Exercise 12. To remove it: `az group delete -n "$RG_CONSUMER2" --yes --no-wait`. Deleting the group also removes its chain.
+
+> [!TIP]
+> Outbound traffic from a consumer reaches the NVA **after** that consumer's LB SNAT, so on `glbint` the **source** is the consumer's ELB public IP. For a production design, put each consumer's public IPs in an **alias** (`Firewall ▸ Aliases`) and write rules against the alias rather than single addresses.
+
+<a id="ex12"></a>
+
+### Exercise 12 — Suricata IDS/IPS on the tunnels
+
+OPNsense ships Suricata in **Services ▸ Intrusion Detection**. The NVA sees each app's traffic in clear text inside the tunnels, so the IDS can inspect it.
+
+1. On the primary, open **Services ▸ Intrusion Detection ▸ Administration ▸ Settings** and turn on **advanced mode**. Set:
+   - **Enabled** ✔ · **Capture mode** `PCAP live mode (IDS)`
+   - **Interfaces:** `glbext`, `glbint`
+   - **Home networks:** add **each consumer's ELB public IP** (`<consumer_pip>/32`, `<consumer2_pip>/32`)
+
+   Click **Apply**.
+
+   ![IDS settings](./media/opn-ex12-ids-settings.png)
+
+   > [!IMPORTANT]
+   > Home networks is the key setting. Many ET rules are directional (`$HOME_NET` → `$EXTERNAL_NET`), and the private defaults (10/8, 172.16/12, 192.168/16) never appear inside the GLB tunnels. The NVA sees **public** addresses only: the client's, and the consumer frontend's.
+
+2. On the **Download** tab, enable `ET open/emerging-attack_response`, `emerging-scan` and `emerging-user_agents`, then click **Download & Update Rules**.
+3. Trigger two test alerts, one in each direction:
+
+   ```bash
+   # Inbound: a scanner user agent against the app
+   for i in $(seq 4); do curl -s -o /dev/null -A "Mozilla/5.00 (Nikto/2.1.6) (Evasions:None) (Test:Port-Check)" http://$consumer_pip/; done
+
+   # Outbound: a malware user agent from consumer-vm to the Internet
+   az vm run-command invoke -g "$RG_CONSUMER" -n consumer-vm --command-id RunShellScript \
+     --scripts "for i in 1 2 3 4; do curl -s -o /dev/null -w '%{http_code} ' -A BlackSun http://example.com/; done" \
+     --query "value[0].message" -o tsv
+   ```
+
+4. Open the **Alerts** tab. ✅ `ET SCAN Nikto Web App Scan in Progress` (SID 2002677), with the client as the source and `<consumer_pip>:80` as the destination. ✅ `ET USER_AGENTS Suspicious User Agent (BlackSun)` (SID 2008983), sourced from the **consumer ELB public IP** (the LB SNAT). Action is `allowed`: IDS mode only watches.
+
+   ![IDS alerts](./media/opn-ex12-ids-alerts.png)
+
+   You may see an alert twice, once per interface: the bridge forwards the same packet from one tunnel to the other, and Suricata listens on both. Some alerts also fire only once per period (the Nikto rule has a threshold).
+
+5. **Optional: IPS.** On **Settings**, set **Capture mode** to `Netmap (IPS)` and **Apply**. Then on **Services ▸ Intrusion Detection ▸ Policy**, add a policy: **Rulesets** the three above, **Action** `Alert`, **New action** `Drop`. **Apply**.
+
+   ![Drop policy](./media/opn-ex12-ips-policy.png)
+
+   Re-run the BlackSun test. ✅ Requests that hit this NVA now fail (`000`), normal requests still return `200`, and the alerts show `blocked`. Netmap inline mode works on the VXLAN interfaces in OPNsense 26.7.
+
+   ![IPS blocked](./media/opn-ex12-ips-blocked.png)
+
+> [!WARNING]
+> **What we learned validating the IPS on this lab:**
+> - **HA sync copies the IDS settings and policy, but not the downloaded rule files.** The secondary runs Suricata with no rules until it downloads them, so only about half the flows are protected. To fix it without opening the secondary, add a **Schedule** (cron job *Update and reload intrusion detection rules*) on the primary. Cron is synced, so the job also runs on the secondary.
+> - **A dropped flow can poison later connections to the same server.** The consumer LB's outbound SNAT reuses a few source ports for each destination. When Suricata drops a flow mid-connection, pf keeps an `ESTABLISHED` state for it (up to 24 h), and a later clean connection that lands on the same 5-tuple is silently dropped. That affects clean requests to the same destination too. After you test the IPS, clear the states in **Firewall ▸ Diagnostics ▸ States** (or reset the state table) on **both** NVAs.
+> - Restarting or reloading Suricata in netmap mode can drop a few packets. Schedule rule updates (for example daily), not every few minutes.
+> - Set **Capture mode** back to `PCAP live mode (IDS)` and disable the drop policy when you're done.
+
+<a id="ex13"></a>
+
+### Exercise 13 — Why the NICs are MTU 4000 but the tunnels are 1500
+
+GLB adds a VXLAN header to every packet it sends to an NVA. The consumer VNet carries packets up to **1500** bytes. Wrapped in VXLAN, a full-size packet arrives at the NVA's trusted NIC as a **1550-byte** frame. Microsoft requires an NVA MTU of **at least 1550** for this reason.
+
+| Layer | Size |
+|---|---|
+| Inner IP packet from the consumer (VNet MTU) | 1500 |
+| + inner Ethernet header | + 14 |
+| + VXLAN header | + 8 |
+| + outer UDP header | + 8 |
+| + outer IP header | + 20 |
+| **= outer IP packet on `hn1`** | **1550** |
+
+So the lab sets:
+
+- **`hn0` / `hn1` = 4000.** The NIC that terminates the tunnels must accept 1550-byte frames, with headroom.
+- **`vxlan0` / `vxlan1` / `bridge0` = 1500.** They carry the *inner* packets, which can never exceed the 1500-byte VNet MTU, and bridge members must all have the same MTU.
+
+1. Look at the settings. On the primary, **Interfaces ▸ [LAN]** (`hn1`) shows **MTU 4000**. The glbext, glbint and glbbr interfaces have no MTU override and run at 1500. You can also check with `ifconfig` from [Exercise 5](#ex5).
+
+   ![LAN MTU 4000](./media/opn-ex13-lan-mtu-4000.png)
+
+2. Measure a baseline. Put a 1 MB file on consumer-vm and download it, along with the small home page:
+
+   ```bash
+   az vm run-command invoke -g "$RG_CONSUMER" -n consumer-vm --command-id RunShellScript \
+     --scripts "head -c 1048576 /dev/urandom > /var/www/html/big.bin && chmod 644 /var/www/html/big.bin" -o none
+
+   echo big:;   for i in $(seq 12); do curl -s -m 10 -o /dev/null -w "%{size_download} " http://$consumer_pip/big.bin; done; echo
+   echo small:; for i in $(seq 12); do curl -s -m 5  -o /dev/null -w "%{size_download} " http://$consumer_pip/; done; echo
+   ```
+
+   ✅ Twelve `1048576` and twelve `28`.
+
+3. Break it. On the **primary only**, set **Interfaces ▸ [LAN] ▸ MTU** to `1500`, then **Save** and **Apply changes**. If the browser tab keeps spinning after Apply, open the GUI in a new tab.
+
+   ![LAN MTU 1500](./media/opn-ex13-lan-mtu-1500-broken.png)
+
+4. Run the same test again:
+
+   ```text
+   big:
+   0 1048576 0 0 1048576 1048576 1048576 0 1048576 1048576 1048576 1048576
+   small:
+   28 28 28 28 28 28 28 28 28 28 28 28
+   ```
+
+   This is a classic **MTU black hole**. Small responses and every TCP handshake still work. But full-size data segments become 1550-byte frames that the primary's `hn1` can no longer receive, so the flows the GLB hashes to the primary stall at 0 bytes. There's no ICMP error and no counter in **Interfaces ▸ Overview** to point at the cause. The secondary still has MTU 4000, so its share of flows keeps working.
+
+5. Set the MTU back to `4000`, **Save** and **Apply**. ✅ All twelve large downloads succeed again.
+
+> [!NOTE]
+> `ping -M do -s 1472` is the usual tool for this, but it doesn't work from consumer-vm. The consumer LB's outbound SNAT carries TCP and UDP only, so `ping 8.8.8.8` fails even with the glbint `any` rule in place. Use a large TCP transfer, as above.
+
 ### ✅ Results at a glance
 
 | Test | No rules (default) | glbext TCP 80 + glbint any (synced) |
@@ -502,10 +683,13 @@ az network lb frontend-ip update -g "$RG_CONSUMER" --lb-name consumer-elb --name
 | `ssh -p 50000` to consumer-vm | ⏱️ times out | ⏱️ times out until you allow **TCP 50000** on glbext |
 | Rule on the primary only, no sync | — | ⚠️ about 50% success (flows hashed to the secondary are dropped) |
 | Chain removed | ✅ direct to consumer-vm; the NVAs see no packets | ✅ same |
+| Second consumer chained to the same `FW` ([Ex 11](#ex11)) | ⏱️ times out | ✅ both apps answer through the same NVA pair; a rule on the consumer's ELB IP isolates one app |
+| Suricata on glbext/glbint ([Ex 12](#ex12)) | — | ✅ IDS (PCAP): Nikto and BlackSun alerts · ✅ IPS (Netmap) + drop policy: `blocked`, once rules are downloaded on **both** NVAs |
+| `hn1` MTU set to 1500 on one NVA ([Ex 13](#ex13)) | — | ⚠️ small responses OK; 1 MB downloads stall at 0 bytes on flows hashed to that NVA |
 
 ### Going further
 
-- **IDS/IPS:** enable **Services ▸ Intrusion Detection** on the glbext/glbint interfaces. See the [OPNsense IDS docs](https://docs.opnsense.org/manual/ips.html).
+- **IDS/IPS:** [Exercise 12](#ex12) covers the basics. For tuning, see the [OPNsense IDS docs](https://docs.opnsense.org/manual/ips.html).
 - **Layer 7:** explore the OPNsense web proxy and application-control features. See the [OPNsense docs](https://docs.opnsense.org/).
 - **Deeper debugging:** [VXLAN proof](./docs/debug/vxlan-proof.md) · [Troubleshooting](./docs/troubleshooting.md) · [Boot diagnostics](./docs/debug/boot-diagnostics.md) · [Serial console](./docs/debug/serial-console.md)
 
@@ -565,6 +749,7 @@ The method is the same as [dmauser/opnazure](https://github.com/dmauser/opnazure
 | **Filtering** | Keep `net.link.bridge.pfil_member=1` (the default). With `0`, everything passes unfiltered. |
 | **Bootstrap source** | The NVAs download the scripts at first boot, so `OPN_BOOTSTRAP_URI` must serve your **pushed** changes. |
 | **Management** | Only HTTPS is exposed (50443/50444). For SSH, use Bastion or a temporary NAT rule ([Exercise 5](#ex5)). |
+| **VM agent** | After the NVAs reboot into OPNsense, Azure reports the VM agent as *unresponsive*. `az vm run-command` and Custom Script updates on the NVAs hang, so manage them through the WebGUI or SSH. |
 
 ---
 
@@ -575,6 +760,7 @@ The method is the same as [dmauser/opnazure](https://github.com/dmauser/opnazure
 ```bash
 az group delete -n "${RG_CONSUMER:-glb-consumer-rg}" --yes --no-wait
 az group delete -n "${RG_PROVIDER:-glb-provider-rg}" --yes --no-wait
+az group delete -n "${RG_CONSUMER2:-glb-consumer2-rg}" --yes --no-wait   # only if you did Exercise 11
 
 # Optional: wait until both are gone before you redeploy with the same names
 az group wait --deleted -n "${RG_CONSUMER:-glb-consumer-rg}"
