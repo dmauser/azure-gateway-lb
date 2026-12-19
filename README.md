@@ -51,7 +51,8 @@ This hands-on lab builds a complete **Gateway Load Balancer (GLB)** environment.
 
 <a id="architecture"></a>
 
-## 🗺️ Architecture
+<details open>
+<summary><h2>🗺️ Architecture</h2></summary>
 
 ![Lab network diagram](./media/base-diagram.png)
 
@@ -112,6 +113,8 @@ Outbound traffic starts at the consumer, so it enters on **vxlan0 / glbint** and
 > [!NOTE]
 > GLB chaining works with **public** Standard Load Balancer frontends (or instance-level public IPs). It covers north–south traffic, not east–west.
 
+</details>
+
 ---
 
 <a id="prerequisites"></a>
@@ -129,7 +132,8 @@ Outbound traffic starts at the consumer, so it enters on **vxlan0 / glbint** and
 
 <a id="quick-start"></a>
 
-## 🚀 Quick start
+<details open>
+<summary><h2>🚀 Quick start</h2></summary>
 
 ```bash
 git clone https://github.com/dmauser/azure-gateway-lb.git && cd azure-gateway-lb
@@ -174,11 +178,14 @@ bash deploy.azcli
 
 </details>
 
+</details>
+
 ---
 
 <a id="other-ways-to-deploy"></a>
 
-## 🧭 Other ways to deploy
+<details>
+<summary><h2>🧭 Other ways to deploy</h2></summary>
 
 ### Option B — Deploy to Azure (provider side only)
 
@@ -332,6 +339,8 @@ The running test switches from `Test Website on consumer-vm` to timeouts within 
 > [!NOTE]
 > In the exercises below, `RG_CONSUMER` and `RG_PROVIDER` mean your consumer and provider resource groups. For Option C, run `RG_CONSUMER=$consumer_rg RG_PROVIDER=$provider_rg` first.
 
+</details>
+
 ---
 
 <a id="lab-walkthrough"></a>
@@ -349,7 +358,8 @@ echo "App:  http://$consumer_pip"
 echo "NVA1: https://$provider_pip:50443   NVA2: https://$provider_pip:50444"
 ```
 
-### Exercise 1 — Verify the deployment
+<details>
+<summary><h3>Exercise 1 — Verify the deployment</h3></summary>
 
 ```bash
 # Consumer VM is running, with Trusted Launch
@@ -382,7 +392,10 @@ Then open **`https://<provider_pip>:50443`** and log in as **root** with your `O
 >
 > ![HA settings](./media/opn-system-ha-settings.png)
 
-### Exercise 2 — Confirm the chain and the default deny
+</details>
+
+<details>
+<summary><h3>Exercise 2 — Confirm the chain and the default deny</h3></summary>
 
 ```bash
 az network lb frontend-ip show -g "$RG_CONSUMER" --lb-name consumer-elb --name frontendip1 \
@@ -395,9 +408,12 @@ curl -m 5 http://$consumer_pip
 | `gatewayLoadBalancer.id` | `…/loadBalancers/provider-nva-glb/frontendIPConfigurations/FW` (an empty result means no chain) |
 | `curl` | **Times out.** The SYN reaches the NVA on `vxlan1` and pf drops it, because no rule allows it yet. |
 
+</details>
+
 <a id="ex3"></a>
 
-### Exercise 3 — Allow inbound HTTP
+<details>
+<summary><h3>Exercise 3 — Allow inbound HTTP</h3></summary>
 
 1. On the **primary**, open **Firewall ▸ Rules** and click **+** (bottom right of the grid). In 26.7 all interfaces share this one page: the rule's interface is a field in the dialog. Set:
    - **Description:** `Allow HTTP to the consumer app`
@@ -419,7 +435,10 @@ curl -m 5 http://$consumer_pip
 > [!NOTE]
 > **SSH to consumer-vm through the chain:** the NVA sees the LB **frontend** port, before NAT. To allow `ssh -p 50000 azureuser@$consumer_pip`, add a glbext rule for **TCP 50000**, not 22.
 
-### Exercise 4 — Allow outbound traffic
+</details>
+
+<details>
+<summary><h3>Exercise 4 — Allow outbound traffic</h3></summary>
 
 1. From consumer-vm, try to reach the Internet. Use SSH (it needs the 50000 rule above), Bastion, or run-command:
 
@@ -445,9 +464,12 @@ curl -m 5 http://$consumer_pip
 
    ![inspect](./media/opn-firewall-rules-glbint-inspect.png)
 
+</details>
+
 <a id="ex5"></a>
 
-### Exercise 5 — Look inside the VXLAN tunnels
+<details>
+<summary><h3>Exercise 5 — Look inside the VXLAN tunnels</h3></summary>
 
 SSH to an NVA with **Bastion** (`BASTION_DEPLOY=true`) or a **temporary NAT rule**:
 
@@ -482,7 +504,10 @@ vxlan0  <client>.52818 > <consumer_pip>.80: Flags [S]          <- same packet, f
 
 Without rules, you see the SYN on `vxlan1` and **nothing** on `vxlan0`: that is pf dropping it.
 
-### Exercise 6 — Bypass and restore the chain
+</details>
+
+<details>
+<summary><h3>Exercise 6 — Bypass and restore the chain</h3></summary>
 
 ```bash
 # Remove the chain: traffic goes straight to consumer-vm, and the NVAs see nothing
@@ -495,9 +520,12 @@ az network lb frontend-ip update -g "$RG_CONSUMER" --lb-name consumer-elb --name
   --public-ip-address consumer-elb-pip --gateway-lb "$glbfeid" --output none
 ```
 
+</details>
+
 <a id="ex7"></a>
 
-### Exercise 7 — Lose an NVA (high availability)
+<details>
+<summary><h3>Exercise 7 — Lose an NVA (high availability)</h3></summary>
 
 The GLB probes each NVA on TCP 443 every 5 seconds. When one stops answering, the GLB sends all new flows to the healthy one. You change nothing on the consumer side.
 
@@ -523,9 +551,12 @@ The GLB probes each NVA on TCP 443 every 5 seconds. When one stops answering, th
 
    ✅ OPNsense boots in 1–2 minutes, the probe turns healthy, and the GLB spreads flows across both NVAs again. Expect at most one or two failed requests while it rejoins (1 of 238 in the validation run). The rules you synced in Exercises 3–4 are still there after the reboot.
 
+</details>
+
 <a id="ex8"></a>
 
-### Exercise 8 — Watch it from Azure Monitor
+<details>
+<summary><h3>Exercise 8 — Watch it from Azure Monitor</h3></summary>
 
 The GLB reports the same story from the platform side. Run these during or after Exercise 7:
 
@@ -551,9 +582,12 @@ What the validation run showed during Exercise 7:
 
 In the portal, open **provider-nva-glb ▸ Monitoring ▸ Metrics**, select **Health Probe Status** (Avg), and click **Apply splitting** by **Backend IP Address** to get the same chart. Metrics arrive 1–3 minutes late, so allow for that. Microsoft recommends alerting on Health Probe Status split by backend IP: see [Load Balancer diagnostics](https://learn.microsoft.com/azure/load-balancer/load-balancer-standard-diagnostics).
 
+</details>
+
 <a id="ex9"></a>
 
-### Exercise 9 — Allow only your IP (aliases)
+<details>
+<summary><h3>Exercise 9 — Allow only your IP (aliases)</h3></summary>
 
 Exercise 3 allowed HTTP from anywhere. Now limit it to one source, using an alias you can reuse in other rules.
 
@@ -579,9 +613,12 @@ Exercise 3 allowed HTTP from anywhere. Now limit it to one source, using an alia
 > [!NOTE]
 > Aliases sync to the secondary along with the rules (**Aliases** is in the default HA sync list), so one sync covers both.
 
+</details>
+
 <a id="ex10"></a>
 
-### Exercise 10 — Capture packets from the GUI
+<details>
+<summary><h3>Exercise 10 — Capture packets from the GUI</h3></summary>
 
 This is Exercise 5 without SSH: OPNsense can capture on any interface, including the VXLAN tunnels, and give you a Wireshark file.
 
@@ -598,9 +635,12 @@ This is Exercise 5 without SSH: OPNsense can capture on any interface, including
 
 4. Click ☁️ (**download capture**). You get a `.zip` with one `.pcap` per interface (`…_vxlan1.pcap`, `…_vxlan0.pcap`) to open in Wireshark.
 
+</details>
+
 <a id="ex11"></a>
 
-### Exercise 11 — Add a second consumer to the same GLB
+<details>
+<summary><h3>Exercise 11 — Add a second consumer to the same GLB</h3></summary>
 
 One GLB frontend can serve **many** consumers. Each consumer chains its own public frontend to `provider-nva-glb/FW`, and the same NVA pair inspects all of them. The consumers don't need peering, unique address space or even the same subscription. This second consumer reuses `10.0.0.0/24` on purpose.
 
@@ -671,9 +711,12 @@ One GLB frontend can serve **many** consumers. Each consumer chains its own publ
 > [!TIP]
 > Outbound traffic from a consumer reaches the NVA **after** that consumer's LB SNAT, so on `glbint` the **source** is the consumer's ELB public IP. For a production design, put each consumer's public IPs in an **alias** (`Firewall ▸ Aliases`) and write rules against the alias rather than single addresses.
 
+</details>
+
 <a id="ex12"></a>
 
-### Exercise 12 — Suricata IDS/IPS on the tunnels
+<details>
+<summary><h3>Exercise 12 — Suricata IDS/IPS on the tunnels</h3></summary>
 
 OPNsense ships Suricata in **Services ▸ Intrusion Detection**. The NVA sees each app's traffic in clear text inside the tunnels, so the IDS can inspect it.
 
@@ -723,9 +766,12 @@ OPNsense ships Suricata in **Services ▸ Intrusion Detection**. The NVA sees ea
 > - Restarting or reloading Suricata in netmap mode can drop a few packets. Schedule rule updates (for example daily), not every few minutes.
 > - Set **Capture mode** back to `PCAP live mode (IDS)` and disable the drop policy when you're done.
 
+</details>
+
 <a id="ex13"></a>
 
-### Exercise 13 — Why the NICs are MTU 4000 but the tunnels are 1500
+<details>
+<summary><h3>Exercise 13 — Why the NICs are MTU 4000 but the tunnels are 1500</h3></summary>
 
 GLB adds a VXLAN header to every packet it sends to an NVA. The consumer VNet carries packets up to **1500** bytes. Wrapped in VXLAN, a full-size packet arrives at the NVA's trusted NIC as a **1550-byte** frame. Microsoft requires an NVA MTU of **at least 1550** for this reason.
 
@@ -779,6 +825,8 @@ So the lab sets:
 > [!NOTE]
 > `ping -M do -s 1472` is the usual tool for this, but it doesn't work from consumer-vm. The consumer LB's outbound SNAT carries TCP and UDP only, so `ping 8.8.8.8` fails even with the glbint `any` rule in place. Use a large TCP transfer, as above.
 
+</details>
+
 ### ✅ Results at a glance
 
 | Test | No rules (default) | glbext TCP 80 + glbint any (synced) |
@@ -804,7 +852,8 @@ So the lab sets:
 
 <a id="reference"></a>
 
-## 📚 Reference
+<details>
+<summary><h2>📚 Reference</h2></summary>
 
 <details>
 <summary><b>Resources created by <code>deploy.azcli</code></b></summary>
@@ -857,6 +906,8 @@ The method is the same as [dmauser/opnazure](https://github.com/dmauser/opnazure
 | **Bootstrap source** | The NVAs download the scripts at first boot, so `OPN_BOOTSTRAP_URI` must serve your **pushed** changes. |
 | **Management** | Only HTTPS is exposed (50443/50444). For SSH, use Bastion or a temporary NAT rule ([Exercise 5](#ex5)). |
 | **VM agent** | After the NVAs reboot into OPNsense, Azure reports the VM agent as *unresponsive*. `az vm run-command` and Custom Script updates on the NVAs hang, so manage them through the WebGUI or SSH. |
+
+</details>
 
 ---
 
