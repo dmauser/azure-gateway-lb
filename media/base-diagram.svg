@@ -1,0 +1,152 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="aGrey" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8a8f98"/></marker>
+    <marker id="aOrange" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#e8590c"/></marker>
+    <marker id="aGreen" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#2b8a3e"/></marker>
+    <marker id="aBlue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1c7ed6"/></marker>
+    <marker id="aPurple" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#7048e8"/></marker>
+    <style>
+      .t{font-size:15px;fill:#1f2328}
+      .s{font-size:13px;fill:#57606a}
+      .xs{font-size:12px;fill:#57606a}
+      .b{font-weight:600}
+      .h{font-size:20px;font-weight:600}
+      .mono{font-family:Consolas, Menlo, monospace;font-size:12.5px}
+    </style>
+  </defs>
+
+  <rect width="1600" height="1000" fill="#ffffff"/>
+
+  <!-- Title -->
+  <text x="40" y="44" class="t h" style="font-size:24px">Azure Gateway Load Balancer lab</text>
+  <text x="40" y="70" class="s">Consumer and provider use the same 10.0.0.0/24 space, with no peering: the GLB chain is the only link between them.</text>
+
+  <!-- Internet -->
+  <g>
+    <path d="M700,150 a42,42 0 0 1 60,-48 a55,55 0 0 1 95,-8 a45,45 0 0 1 70,30 a38,38 0 0 1 -12,74 h-198 a38,38 0 0 1 -15,-48 z" fill="#f1f3f5" stroke="#adb5bd" stroke-width="2"/>
+    <text x="800" y="160" text-anchor="middle" class="t h">Internet</text>
+  </g>
+  <!-- Internet client -->
+  <rect x="300" y="100" width="230" height="66" rx="10" fill="#f3f0ff" stroke="#7048e8" stroke-width="2"/>
+  <text x="415" y="128" text-anchor="middle" class="t b">Internet client</text>
+  <text x="415" y="150" text-anchor="middle" class="s">x.x.x.x</text>
+  <line x1="530" y1="133" x2="690" y2="140" stroke="#8a8f98" stroke-width="2" stroke-dasharray="6 5"/>
+  <!-- Admin -->
+  <rect x="1310" y="100" width="230" height="66" rx="10" fill="#f3f0ff" stroke="#7048e8" stroke-width="2"/>
+  <text x="1425" y="128" text-anchor="middle" class="t b">Lab admin</text>
+  <text x="1425" y="150" text-anchor="middle" class="s">OPNsense WebGUI (HTTPS)</text>
+  <line x1="1310" y1="133" x2="935" y2="140" stroke="#8a8f98" stroke-width="2" stroke-dasharray="6 5"/>
+
+  <!-- ===== Consumer VNet ===== -->
+  <rect x="40" y="270" width="470" height="560" rx="12" fill="#f8fbff" stroke="#1c7ed6" stroke-width="2.5"/>
+  <text x="60" y="300" class="t h" fill="#1c7ed6" style="fill:#1c7ed6">Consumer VNet · 10.0.0.0/24</text>
+  <text x="60" y="322" class="s">resource group glb-consumer-rg</text>
+
+  <!-- consumer ELB -->
+  <rect x="80" y="350" width="390" height="150" rx="10" fill="#e7f5ff" stroke="#1c7ed6" stroke-width="2"/>
+  <text x="100" y="378" class="t b">consumer-elb · public Standard LB</text>
+  <rect x="100" y="392" width="200" height="34" rx="17" fill="#ffffff" stroke="#e8590c" stroke-width="2"/>
+  <text x="200" y="414" text-anchor="middle" class="t b" style="fill:#e8590c">frontendip1 · y.y.y.y</text>
+  <text x="200" y="440" text-anchor="middle" class="xs">public IP: consumer-elb-pip</text>
+  <text x="100" y="464" class="s">Rule TCP 80 → consumer-vm:80 (probe TCP 80)</text>
+  <text x="100" y="486" class="s">Inbound NAT 50000 → consumer-vm:22 (SSH)</text>
+  <line x1="725" y1="192" x2="440" y2="348" stroke="#8a8f98" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#aGrey)"/>
+
+  <!-- vmsubnet -->
+  <rect x="80" y="540" width="390" height="250" rx="10" fill="#ffffff" stroke="#adb5bd" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <text x="100" y="566" class="t b">vmsubnet · 10.0.0.0/27</text>
+  <text x="100" y="586" class="xs">NSG consumer-nsg: allow SSH (your IP) and HTTP</text>
+  <rect x="120" y="606" width="310" height="120" rx="10" fill="#fff9db" stroke="#f08c00" stroke-width="2"/>
+  <text x="275" y="636" text-anchor="middle" class="t b">consumer-vm</text>
+  <text x="275" y="660" text-anchor="middle" class="s">Ubuntu 22.04 · Trusted Launch</text>
+  <text x="275" y="682" text-anchor="middle" class="s">nginx :80 → "Test Website on consumer-vm"</text>
+  <text x="275" y="706" text-anchor="middle" class="xs">Standard_B1s</text>
+  <line x1="400" y1="500" x2="400" y2="604" stroke="#1c7ed6" stroke-width="2" marker-end="url(#aBlue)"/>
+  <text x="100" y="770" class="xs">Optional: AzureBastionSubnet 10.0.0.32/27</text>
+
+  <!-- ===== Provider VNet ===== -->
+  <rect x="640" y="270" width="920" height="560" rx="12" fill="#f8fbff" stroke="#1c7ed6" stroke-width="2.5"/>
+  <text x="660" y="300" class="t h" style="fill:#1c7ed6">Provider VNet · 10.0.0.0/24</text>
+  <text x="660" y="322" class="s">resource group glb-provider-rg</text>
+
+  <!-- internal subnet -->
+  <rect x="660" y="340" width="560" height="470" rx="10" fill="#ffffff" stroke="#adb5bd" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <text x="676" y="364" class="t b">internal subnet (trusted) · 10.0.0.32/27</text>
+
+  <!-- external subnet -->
+  <rect x="1236" y="340" width="308" height="470" rx="10" fill="#ffffff" stroke="#adb5bd" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <text x="1252" y="364" class="t b">external subnet (untrusted)</text>
+  <text x="1252" y="382" class="s">10.0.0.0/27</text>
+
+  <!-- GLB -->
+  <rect x="680" y="400" width="190" height="200" rx="12" fill="#ebfbee" stroke="#2b8a3e" stroke-width="2.5"/>
+  <text x="775" y="428" text-anchor="middle" class="t b">provider-nva-glb</text>
+  <text x="775" y="448" text-anchor="middle" class="s">Gateway LB</text>
+  <text x="775" y="472" text-anchor="middle" class="t b" style="fill:#2b8a3e">FW · 10.0.0.36</text>
+  <text x="694" y="500" class="xs">HA ports rule (all / 0)</text>
+  <text x="694" y="520" class="xs">Probe TCP 443</text>
+  <text x="694" y="544" class="xs b" style="fill:#1f2328">VXLAN tunnels</text>
+  <text x="694" y="564" class="xs">External  VNI 801 · UDP 10801</text>
+  <text x="694" y="584" class="xs">Internal  VNI 800 · UDP 10800</text>
+
+  <!-- NVA primary -->
+  <rect x="930" y="390" width="276" height="190" rx="12" fill="#f8f9fa" stroke="#495057" stroke-width="2"/>
+  <text x="1068" y="416" text-anchor="middle" class="t b">provider-nva-primary</text>
+  <text x="1068" y="436" text-anchor="middle" class="xs">OPNsense 26.7 · FreeBSD 15.1 · B2s</text>
+  <rect x="946" y="450" width="244" height="80" rx="8" fill="#ffffff" stroke="#ced4da"/>
+  <text x="958" y="472" class="mono">vxlan1 glbext  (801)</text>
+  <text x="958" y="492" class="mono">   ⇅ bridge0  (pf filters)</text>
+  <text x="958" y="512" class="mono">vxlan0 glbint  (800)</text>
+  <text x="946" y="552" class="xs">hn1 10.0.0.37 · MTU 4000</text>
+  <text x="946" y="570" class="xs">hn0 → external · MTU 4000</text>
+
+  <!-- NVA secondary -->
+  <rect x="930" y="600" width="276" height="190" rx="12" fill="#f8f9fa" stroke="#495057" stroke-width="2"/>
+  <text x="1068" y="626" text-anchor="middle" class="t b">provider-nva-secondary</text>
+  <text x="1068" y="646" text-anchor="middle" class="xs">OPNsense 26.7 · FreeBSD 15.1 · B2s</text>
+  <rect x="946" y="660" width="244" height="80" rx="8" fill="#ffffff" stroke="#ced4da"/>
+  <text x="958" y="682" class="mono">vxlan1 glbext  (801)</text>
+  <text x="958" y="702" class="mono">   ⇅ bridge0  (pf filters)</text>
+  <text x="958" y="722" class="mono">vxlan0 glbint  (800)</text>
+  <text x="946" y="762" class="xs">hn1 10.0.0.38 · MTU 4000</text>
+  <text x="946" y="780" class="xs">hn0 → external · MTU 4000</text>
+
+  <!-- GLB <-> NVAs tunnels -->
+  <line x1="872" y1="470" x2="928" y2="470" stroke="#2b8a3e" stroke-width="3" marker-start="url(#aGreen)" marker-end="url(#aGreen)"/>
+  <path d="M872,560 C 900,560 900,690 928,690" fill="none" stroke="#2b8a3e" stroke-width="3" marker-start="url(#aGreen)" marker-end="url(#aGreen)"/>
+  <text x="680" y="630" class="xs">Active-active: flows are spread across</text>
+  <text x="680" y="648" class="xs">both NVAs by 5-tuple hash.</text>
+
+  <!-- HA sync -->
+  <line x1="1196" y1="582" x2="1196" y2="598" stroke="#7048e8" stroke-width="2.5" marker-end="url(#aPurple)"/>
+  <text x="1188" y="594" text-anchor="end" class="xs" style="fill:#7048e8">HA config sync →</text>
+
+  <!-- management ELB -->
+  <rect x="1256" y="410" width="270" height="190" rx="10" fill="#e7f5ff" stroke="#1c7ed6" stroke-width="2"/>
+  <text x="1270" y="438" class="t b">provider-nva-elb</text>
+  <text x="1270" y="458" class="s">management only · z.z.z.z</text>
+  <text x="1270" y="490" class="s">NAT 50443 → primary:443</text>
+  <text x="1270" y="512" class="s">NAT 50444 → secondary:443</text>
+  <text x="1270" y="544" class="xs">SSH: Bastion or a temporary</text>
+  <text x="1270" y="562" class="xs">NAT rule (see README Ex. 5)</text>
+  <line x1="1500" y1="168" x2="1500" y2="408" stroke="#8a8f98" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#aGrey)"/>
+  <!-- hn0 links -->
+  <line x1="1208" y1="560" x2="1254" y2="540" stroke="#495057" stroke-width="1.8" marker-end="url(#aGrey)"/>
+  <line x1="1208" y1="770" x2="1300" y2="602" stroke="#495057" stroke-width="1.8" marker-end="url(#aGrey)"/>
+  <text x="1340" y="700" class="xs">Optional: AzureBastionSubnet</text>
+  <text x="1340" y="718" class="xs">10.0.0.64/27</text>
+
+  <!-- ===== Chain ===== -->
+  <path d="M300,409 C 520,409 560,470 678,470" fill="none" stroke="#e8590c" stroke-width="3" marker-end="url(#aOrange)"/>
+  <rect x="516" y="372" width="118" height="44" rx="6" fill="#ffffff"/>
+  <text x="575" y="390" text-anchor="middle" class="t b" style="fill:#e8590c;font-size:17px">GLB chain</text>
+  <text x="575" y="408" text-anchor="middle" class="xs">frontendip1 → FW</text>
+
+  <!-- ===== Bottom: what the NVA sees ===== -->
+  <rect x="40" y="860" width="1520" height="112" rx="12" fill="#f8f9fa" stroke="#dee2e6"/>
+  <text x="60" y="890" class="t b">What the NVA sees for an inbound request</text>
+  <text x="60" y="916" class="mono">outer  UDP 10.0.0.36 → 10.0.0.37:10801  (VXLAN VNI 801, External tunnel)</text>
+  <text x="60" y="938" class="mono">inner  TCP x.x.x.x → y.y.y.y:80        (original client packet: no SNAT, no DNAT)</text>
+  <text x="60" y="960" class="s">It arrives on vxlan1 / glbext, pf applies your rules, and bridge0 sends it back out on vxlan0 / glbint (Internal tunnel, VNI 800). Replies and consumer outbound traffic take the mirror path.</text>
+  <text x="1540" y="890" text-anchor="end" class="xs">x.x.x.x = client · y.y.y.y = consumer-elb-pip · z.z.z.z = provider-nva-elb-pip</text>
+</svg>
