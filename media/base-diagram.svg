@@ -80,7 +80,7 @@
 
   <!-- GLB -->
   <rect x="680" y="400" width="190" height="200" rx="12" fill="#ebfbee" stroke="#2b8a3e" stroke-width="2.5"/>
-  <text x="775" y="428" text-anchor="middle" class="t b">provider-nva-glb</text>
+  <text x="775" y="428" text-anchor="middle" class="t b">Gateway-LoadBalance</text>
   <text x="775" y="448" text-anchor="middle" class="s">Gateway LB</text>
   <text x="775" y="472" text-anchor="middle" class="t b" style="fill:#2b8a3e">FW · 10.0.0.36</text>
   <text x="694" y="500" class="xs">HA ports rule (all / 0)</text>
@@ -91,7 +91,7 @@
 
   <!-- NVA primary -->
   <rect x="930" y="390" width="276" height="190" rx="12" fill="#f8f9fa" stroke="#495057" stroke-width="2"/>
-  <text x="1068" y="416" text-anchor="middle" class="t b">provider-nva-primary</text>
+  <text x="1068" y="416" text-anchor="middle" class="t b">provider-nva-Primary</text>
   <text x="1068" y="436" text-anchor="middle" class="xs">OPNsense 26.7 · FreeBSD 15.1 · B2s</text>
   <rect x="946" y="450" width="244" height="80" rx="8" fill="#ffffff" stroke="#ced4da"/>
   <text x="958" y="472" class="mono">vxlan1 glbext  (801)</text>
@@ -102,7 +102,7 @@
 
   <!-- NVA secondary -->
   <rect x="930" y="600" width="276" height="190" rx="12" fill="#f8f9fa" stroke="#495057" stroke-width="2"/>
-  <text x="1068" y="626" text-anchor="middle" class="t b">provider-nva-secondary</text>
+  <text x="1068" y="626" text-anchor="middle" class="t b">provider-nva-Secondary</text>
   <text x="1068" y="646" text-anchor="middle" class="xs">OPNsense 26.7 · FreeBSD 15.1 · B2s</text>
   <rect x="946" y="660" width="244" height="80" rx="8" fill="#ffffff" stroke="#ced4da"/>
   <text x="958" y="682" class="mono">vxlan1 glbext  (801)</text>
@@ -123,7 +123,7 @@
 
   <!-- management ELB -->
   <rect x="1256" y="410" width="270" height="190" rx="10" fill="#e7f5ff" stroke="#1c7ed6" stroke-width="2"/>
-  <text x="1270" y="438" class="t b">provider-nva-elb</text>
+  <text x="1270" y="438" class="t b">External-LoadBalance</text>
   <text x="1270" y="458" class="s">management only · z.z.z.z</text>
   <text x="1270" y="490" class="s">NAT 50443 → primary:443</text>
   <text x="1270" y="512" class="s">NAT 50444 → secondary:443</text>
@@ -148,5 +148,5 @@
   <text x="60" y="916" class="mono">outer  UDP 10.0.0.36 → 10.0.0.37:10801  (VXLAN VNI 801, External tunnel)</text>
   <text x="60" y="938" class="mono">inner  TCP x.x.x.x → y.y.y.y:80        (original client packet: no SNAT, no DNAT)</text>
   <text x="60" y="960" class="s">It arrives on vxlan1 / glbext, pf applies your rules, and bridge0 sends it back out on vxlan0 / glbint (Internal tunnel, VNI 800). Replies and consumer outbound traffic take the mirror path.</text>
-  <text x="1540" y="890" text-anchor="end" class="xs">x.x.x.x = client · y.y.y.y = consumer-elb-pip · z.z.z.z = provider-nva-elb-pip</text>
+  <text x="1540" y="890" text-anchor="end" class="xs">x.x.x.x = client · y.y.y.y = consumer-elb-pip · z.z.z.z = provider-nva-PublicIP</text>
 </svg>

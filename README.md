@@ -62,9 +62,9 @@ The **consumer** and the **provider** are separate VNets that use the *same* add
 |---|---|---|
 | Consumer | `consumer-elb` + `consumer-elb-pip` | Public Standard LB: HTTP 80 rule, SSH NAT 50000 → 22, frontend chained to the GLB |
 | Consumer | `consumer-vm` | Ubuntu 22.04 (Trusted Launch) running nginx: *Test Website on consumer-vm* |
-| Provider | `provider-nva-glb` | Gateway LB: frontend `10.0.0.36`, HA-ports rule, VXLAN backend pool, TCP 443 probe |
-| Provider | `provider-nva-primary` / `-secondary` | OPNsense 26.7 on FreeBSD 15.1, active-active, HA config sync |
-| Provider | `provider-nva-elb` | Management only: WebGUI at `:50443` (primary) and `:50444` (secondary) |
+| Provider | `Gateway-LoadBalance` | Gateway LB: frontend `10.0.0.36`, HA-ports rule, VXLAN backend pool, TCP 443 probe |
+| Provider | `provider-nva-Primary` / `-Secondary` | OPNsense 26.7 on FreeBSD 15.1, active-active, HA config sync |
+| Provider | `External-LoadBalance` | Management only: WebGUI at `:50443` (primary) and `:50444` (secondary) |
 
 ### Inside the NVA: two tunnels, one bridge
 
@@ -83,7 +83,7 @@ sequenceDiagram
     autonumber
     participant C as Internet client
     participant E as consumer-elb (public IP)
-    participant G as provider-nva-glb
+    participant G as Gateway-LoadBalance
     participant N as OPNsense NVA
     participant V as consumer-vm
     C->>E: TCP SYN to :80
@@ -146,8 +146,8 @@ bash deploy.azcli          # prompts for the consumer VM admin password
 
 1. Accepts the FreeBSD 15.1 marketplace terms.
 2. Deploys the **consumer** side: VNet, NSG, public LB and the nginx VM.
-3. Deploys the **provider** side: VNet, GLB, management LB and two OPNsense NVAs. This takes about 10 minutes.
-4. **Chains** `consumer-elb` to `provider-nva-glb`, then prints the public IPs you need.
+3. Deploys the **provider** side: a VNet, then the GLB, management LB and two OPNsense NVAs from [dmauser/opnazure](https://github.com/dmauser/opnazure) (scenario *GatewayLoadBalancer*). This takes about 15–20 minutes.
+4. **Chains** `consumer-elb` to `Gateway-LoadBalance`, then prints the public IPs you need.
 
 > [!IMPORTANT]
 > When the script finishes, the chain is already active and the NVAs **deny everything by default**, so `curl` to the consumer IP times out. That is expected. [Exercise 3](#ex3) opens the door. Each NVA reboots into OPNsense about 1 minute after the deployment completes; allow about 5 minutes before you log in.
@@ -166,7 +166,8 @@ bash deploy.azcli          # prompts for the consumer VM admin password
 | `ADMIN_USERNAME` | `azureuser` | VM admin username. |
 | `BASTION_DEPLOY` | `false` | `true` adds Azure Bastion to both VNets. |
 | `OPN_VERSION` | `26.7` | OPNsense series. It must be built on FreeBSD 15 (26.7 or later). |
-| `OPN_BOOTSTRAP_URI` | `https://raw.githubusercontent.com/dmauser/azure-gateway-lb/main/scripts/` | Where the NVAs download `configureopnsense.sh` and the config XMLs at first boot. To test unpushed changes, point it at a pushed branch or any web host. |
+| `OPNAZURE_REF` | `master` | Branch, tag or commit of [dmauser/opnazure](https://github.com/dmauser/opnazure) whose template and bootstrap scripts build the NVAs. Pin a commit to freeze the lab. |
+| `MGMT_SOURCE_IP` | `*` | Source allowed to the NVA WebGUI (50443/50444) and SSH, for example `203.0.113.10/32`. |
 
 Example unattended run:
 
@@ -189,18 +190,18 @@ bash deploy.azcli
 
 ### Option B — Deploy to Azure (provider side only)
 
-This option deploys the two NVAs and the GLB into an **existing VNet** that has an untrusted (external) subnet and a trusted (internal) subnet.
+The NVA pair and the GLB come from [dmauser/opnazure](https://github.com/dmauser/opnazure), the same template `deploy.azcli` uses. In the portal wizard, choose the **GatewayLoadBalancer** scenario. It can create a new VNet or use an **existing VNet** with an untrusted and a trusted subnet.
 
-[![Deploy To Azure](https://raw.githubusercontent.com/Azure/azure-quickstart-templates/master/1-CONTRIBUTION-GUIDE/images/deploytoazure.svg?sanitize=true)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2Fdmauser%2Fazure-gateway-lb%2Fmain%2Fbicep%2Fglb-active-active.json)
-[![Visualize](https://raw.githubusercontent.com/Azure/azure-quickstart-templates/master/1-CONTRIBUTION-GUIDE/images/visualizebutton.svg?sanitize=true)](http://armviz.io/#/?load=https%3A%2F%2Fraw.githubusercontent.com%2Fdmauser%2Fazure-gateway-lb%2Fmain%2Fbicep%2Fglb-active-active.json)
+[![Deploy To Azure](https://raw.githubusercontent.com/Azure/azure-quickstart-templates/master/1-CONTRIBUTION-GUIDE/images/deploytoazure.svg?sanitize=true)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2Fdmauser%2Fopnazure%2Fmaster%2FARM%2Fmain.json%3F/uiFormDefinitionUri/https%3A%2F%2Fraw.githubusercontent.com%2Fdmauser%2Fopnazure%2Fmaster%2Fbicep%2FuiFormDefinition.json)
 
 | Parameter | Meaning |
 |---|---|
-| `TempUsername` / `TempPassword` | Local FreeBSD account used **only during provisioning**. OPNsense replaces it. |
-| `OpnSensePassword` | OPNsense `root` password for the WebGUI and SSH. If empty, it is `opnsense`; change it. |
-| `AcceptFreeBSDTerms` | `true` (default) accepts the FreeBSD 15.1 marketplace terms from inside the template. |
+| `scenarioOption` | `GatewayLoadBalancer` |
+| `OpnSensePassword` | OPNsense `root` password for the WebGUI and SSH, also used for HA sync. If empty, it is `opnsense`; change it. |
+| `ManagementSourceIP` | Source allowed to the WebGUI (50443/50444) and SSH, for example `203.0.113.10/32`. `*` allows any. |
+| `existingvirtualNetwork` | `new` creates a VNet; `existing` uses the VNet and subnets you name. |
 
-The GLB frontend and the NVA IPs are fixed hosts of the trusted subnet: **.4** for the GLB, **.5** for the primary NVA and **.6** for the secondary NVA (for example `10.0.0.36/.37/.38` in `10.0.0.32/27`).
+The GLB frontend and the NVA IPs are fixed hosts of the trusted subnet: **.4** for the GLB, **.5** for the primary NVA and **.6** for the secondary NVA (for example `10.0.0.36/.37/.38` in `10.0.0.32/27`). The deployment output `gatewayLoadBalancerFrontendId` is the ID you chain a consumer frontend to.
 
 ### Option C — Step by step with Azure CLI
 
@@ -298,13 +299,13 @@ az network vnet create --resource-group $provider_rg --name provider-vnet --loca
 az network vnet subnet create --name internal --resource-group $provider_rg --vnet-name provider-vnet \
   --address-prefix $providerinternalcidr --output none
 
-# 2) Two OPNsense NVAs + GLB + management LB (about 10 minutes)
+# 2) Two OPNsense NVAs + GLB + management LB from dmauser/opnazure (about 15–20 minutes)
 az deployment group create --name provider-nva-deploy --resource-group $provider_rg \
-  --template-uri "https://raw.githubusercontent.com/dmauser/azure-gateway-lb/main/bicep/glb-active-active.json" \
-  --parameters virtualMachineSize=Standard_B2s virtualMachineName=provider-nva \
-    TempUsername=azureuser TempPassword='<temporary FreeBSD password>' \
-    existingVirtualNetworkName=provider-vnet existingUntrustedSubnet=external existingTrustedSubnet=internal \
-    PublicIPAddressSku=Standard OpnSensePassword='<OPNsense root password>'
+  --template-uri "https://raw.githubusercontent.com/dmauser/opnazure/master/ARM/main.json" \
+  --parameters scenarioOption=GatewayLoadBalancer virtualMachineName=provider-nva virtualMachineSize=Standard_B2s \
+    existingvirtualNetwork=existing virtualNetworkName=provider-vnet \
+    existingUntrustedSubnetName=external existingTrustedSubnetName=internal \
+    OpnSensePassword='<OPNsense root password>' ManagementSourceIP='*'
 
 # 3) (Optional) Azure Bastion
 az network vnet subnet create --resource-group $provider_rg --name AzureBastionSubnet --vnet-name provider-vnet \
@@ -323,7 +324,7 @@ Keep a test running (for example `while true; do curl -s -m 2 http://<consumer I
 
 ```bash
 # In the provider subscription
-glbfeid=$(az network lb frontend-ip show -g $provider_rg --lb-name provider-nva-glb --name FW --query id -o tsv)
+glbfeid=$(az network lb frontend-ip show -g $provider_rg --lb-name Gateway-LoadBalance --name FW --query id -o tsv)
 
 # In the consumer subscription
 az network lb frontend-ip update -g $consumer_rg --lb-name consumer-elb --name frontendip1 \
@@ -353,7 +354,7 @@ Set these variables once. Every exercise uses them.
 RG_CONSUMER=${RG_CONSUMER:-glb-consumer-rg}
 RG_PROVIDER=${RG_PROVIDER:-glb-provider-rg}
 consumer_pip=$(az network public-ip show -g "$RG_CONSUMER" -n consumer-elb-pip --query ipAddress -o tsv)
-provider_pip=$(az network public-ip show -g "$RG_PROVIDER" -n provider-nva-elb-pip --query ipAddress -o tsv)
+provider_pip=$(az network public-ip show -g "$RG_PROVIDER" -n provider-nva-PublicIP --query ipAddress -o tsv)
 echo "App:  http://$consumer_pip"
 echo "NVA1: https://$provider_pip:50443   NVA2: https://$provider_pip:50444"
 ```
@@ -371,11 +372,9 @@ az vm show -g "$RG_CONSUMER" -n consumer-vm --query securityProfile -o json
 az vm run-command invoke -g "$RG_CONSUMER" -n consumer-vm --command-id RunShellScript \
   --scripts "cloud-init status" --query "value[0].message" -o tsv
 
-# Both NVAs ran the bootstrap successfully
-for v in provider-nva-primary provider-nva-secondary; do
-  az vm get-instance-view -g "$RG_PROVIDER" -n $v \
-    --query "instanceView.extensions[0].statuses[0].displayStatus" -o tsv
-done
+# Both NVAs ran the bootstrap successfully (each VM deployment includes its Custom Script run)
+az deployment group list -g "$RG_PROVIDER" \
+  --query "[?starts_with(name,'provider-nva-')].{name:name, state:properties.provisioningState}" -o table
 ```
 
 | Check | ✅ Expected |
@@ -383,7 +382,7 @@ done
 | Power state | `PowerState/running` |
 | Security profile | `"securityType": "TrustedLaunch"`, `secureBootEnabled: true`, `vTpmEnabled: true` |
 | cloud-init (Quick start only; Option C uses the Custom Script extension) | `status: done` |
-| NVA extensions | `Provisioning succeeded` (twice) |
+| NVA deployments | Every `provider-nva-*` row `Succeeded` (`provider-nva-deploy`, `-Primary`, `-Secondary`, their NICs, NSG and public IP) |
 
 Then open **`https://<provider_pip>:50443`** and log in as **root** with your `OPNSENSE_PASSWORD`. Accept the self-signed certificate. The dashboard shows **OPNsense 26.7.x on FreeBSD 15.1** and the hostname **OPNsense-Primary**; port `50444` shows **OPNsense-Secondary**.
 
@@ -405,7 +404,7 @@ curl -m 5 http://$consumer_pip
 
 | Check | ✅ Expected |
 |---|---|
-| `gatewayLoadBalancer.id` | `…/loadBalancers/provider-nva-glb/frontendIPConfigurations/FW` (an empty result means no chain) |
+| `gatewayLoadBalancer.id` | `…/loadBalancers/Gateway-LoadBalance/frontendIPConfigurations/FW` (an empty result means no chain) |
 | `curl` | **Times out.** The SYN reaches the NVA on `vxlan1` and pf drops it, because no rule allows it yet. |
 
 </details>
@@ -474,10 +473,10 @@ curl -m 5 http://$consumer_pip
 SSH to an NVA with **Bastion** (`BASTION_DEPLOY=true`) or a **temporary NAT rule**:
 
 ```bash
-az network lb inbound-nat-rule create -g "$RG_PROVIDER" --lb-name provider-nva-elb -n tmp-ssh-primary \
+az network lb inbound-nat-rule create -g "$RG_PROVIDER" --lb-name External-LoadBalance -n tmp-ssh-primary \
   --protocol Tcp --frontend-port 50022 --backend-port 22 --output none
-az network nic ip-config inbound-nat-rule add -g "$RG_PROVIDER" --nic-name provider-nva-primary-untrusted-nic \
-  --ip-config-name ipconfig1 --lb-name provider-nva-elb --inbound-nat-rule tmp-ssh-primary --output none
+az network nic ip-config inbound-nat-rule add -g "$RG_PROVIDER" --nic-name provider-nva-Primary-Untrusted-NIC \
+  --ip-config-name ipconfig1 --lb-name External-LoadBalance --inbound-nat-rule tmp-ssh-primary --output none
 ssh -p 50022 root@$provider_pip      # choose option 8 (Shell), then run /bin/sh
 ```
 
@@ -504,6 +503,14 @@ vxlan0  <client>.52818 > <consumer_pip>.80: Flags [S]          <- same packet, f
 
 Without rules, you see the SYN on `vxlan1` and **nothing** on `vxlan0`: that is pf dropping it.
 
+When you are done with the NVA shell, remove the temporary rule:
+
+```bash
+az network nic ip-config inbound-nat-rule remove -g "$RG_PROVIDER" --nic-name provider-nva-Primary-Untrusted-NIC \
+  --ip-config-name ipconfig1 --lb-name External-LoadBalance --inbound-nat-rule tmp-ssh-primary --output none
+az network lb inbound-nat-rule delete -g "$RG_PROVIDER" --lb-name External-LoadBalance -n tmp-ssh-primary --output none
+```
+
 </details>
 
 <details>
@@ -515,7 +522,7 @@ az network lb frontend-ip update -g "$RG_CONSUMER" --lb-name consumer-elb --name
   --remove gatewayLoadBalancer --output none
 
 # Restore it
-glbfeid=$(az network lb frontend-ip show -g "$RG_PROVIDER" --lb-name provider-nva-glb --name FW --query id -o tsv)
+glbfeid=$(az network lb frontend-ip show -g "$RG_PROVIDER" --lb-name Gateway-LoadBalance --name FW --query id -o tsv)
 az network lb frontend-ip update -g "$RG_CONSUMER" --lb-name consumer-elb --name frontendip1 \
   --public-ip-address consumer-elb-pip --gateway-lb "$glbfeid" --output none
 ```
@@ -538,7 +545,7 @@ The GLB probes each NVA on TCP 443 every 5 seconds. When one stops answering, th
 2. In a second terminal, **power off the secondary NVA without a clean shutdown**, which simulates a crash:
 
    ```bash
-   az vm stop -g "$RG_PROVIDER" -n provider-nva-secondary --skip-shutdown
+   az vm stop -g "$RG_PROVIDER" -n provider-nva-Secondary --skip-shutdown
    ```
 
    ✅ Expected: a few requests return `000` for about 5–10 seconds (flows that were hashed to the secondary when it died), then **every request returns `200`** from the primary. In the validation run, 3 of 310 requests failed, all within 7 seconds of the power-off.
@@ -546,8 +553,10 @@ The GLB probes each NVA on TCP 443 every 5 seconds. When one stops answering, th
 3. Bring it back:
 
    ```bash
-   az vm start -g "$RG_PROVIDER" -n provider-nva-secondary
+   az vm start -g "$RG_PROVIDER" -n provider-nva-Secondary --no-wait
    ```
+
+   `--no-wait` matters: Azure reports the VM agent as unresponsive once OPNsense runs, so a plain `az vm start` can block for 15 minutes or more even though the NVA is back in about 2.
 
    ✅ OPNsense boots in 1–2 minutes, the probe turns healthy, and the GLB spreads flows across both NVAs again. Expect at most one or two failed requests while it rejoins (1 of 238 in the validation run). The rules you synced in Exercises 3–4 are still there after the reboot.
 
@@ -561,7 +570,7 @@ The GLB probes each NVA on TCP 443 every 5 seconds. When one stops answering, th
 The GLB reports the same story from the platform side. Run these during or after Exercise 7:
 
 ```bash
-glb_id=$(az network lb show -g "$RG_PROVIDER" -n provider-nva-glb --query id -o tsv)
+glb_id=$(az network lb show -g "$RG_PROVIDER" -n Gateway-LoadBalance --query id -o tsv)
 
 # Health Probe Status per NVA (100 = healthy, 0 = down), last 5 minutes
 az monitor metrics list --resource "$glb_id" --metric DipAvailability \
@@ -580,7 +589,7 @@ What the validation run showed during Exercise 7:
 | `10.0.0.37` (primary) | 100 | **100** | 100 |
 | `10.0.0.38` (secondary) | 100 | **0** | 67 for one minute, then 100 |
 
-In the portal, open **provider-nva-glb ▸ Monitoring ▸ Metrics**, select **Health Probe Status** (Avg), and click **Apply splitting** by **Backend IP Address** to get the same chart. Metrics arrive 1–3 minutes late, so allow for that. Microsoft recommends alerting on Health Probe Status split by backend IP: see [Load Balancer diagnostics](https://learn.microsoft.com/azure/load-balancer/load-balancer-standard-diagnostics).
+In the portal, open **Gateway-LoadBalance ▸ Monitoring ▸ Metrics**, select **Health Probe Status** (Avg), and click **Apply splitting** by **Backend IP Address** to get the same chart. Metrics arrive 1–3 minutes late, so allow for that. Microsoft recommends alerting on Health Probe Status split by backend IP: see [Load Balancer diagnostics](https://learn.microsoft.com/azure/load-balancer/load-balancer-standard-diagnostics).
 
 </details>
 
@@ -642,7 +651,7 @@ This is Exercise 5 without SSH: OPNsense can capture on any interface, including
 <details>
 <summary><h3>Exercise 11 — Add a second consumer to the same GLB</h3></summary>
 
-One GLB frontend can serve **many** consumers. Each consumer chains its own public frontend to `provider-nva-glb/FW`, and the same NVA pair inspects all of them. The consumers don't need peering, unique address space or even the same subscription. This second consumer reuses `10.0.0.0/24` on purpose.
+One GLB frontend can serve **many** consumers. Each consumer chains its own public frontend to `Gateway-LoadBalance/FW`, and the same NVA pair inspects all of them. The consumers don't need peering, unique address space or even the same subscription. This second consumer reuses `10.0.0.0/24` on purpose.
 
 1. Build `consumer2` (VNet, NSG, public LB, nginx VM) with the same Bicep template the Quick start uses (about 5 minutes):
 
@@ -683,7 +692,7 @@ One GLB frontend can serve **many** consumers. Each consumer chains its own publ
 2. Chain it to the **same** GLB frontend:
 
    ```bash
-   glbfeid=$(az network lb frontend-ip show -g "$RG_PROVIDER" --lb-name provider-nva-glb --name FW --query id -o tsv)
+   glbfeid=$(az network lb frontend-ip show -g "$RG_PROVIDER" --lb-name Gateway-LoadBalance --name FW --query id -o tsv)
    az network lb frontend-ip update -g "$RG_CONSUMER2" --lb-name consumer2-elb --name frontendip1 \
      --public-ip-address consumer2-elb-pip --gateway-lb "$glbfeid" -o none
    ```
@@ -873,21 +882,21 @@ So the lab sets:
 | Resource | Details |
 |---|---|
 | `provider-vnet` | `10.0.0.0/24`: `external` `/27`, `internal` `/27` (+ Bastion) |
-| `provider-nva-glb` | Gateway LB, frontend `FW` static `10.0.0.36`; HA ports; tunnels Internal 800/10800 and External 801/10801; TCP 443 probe |
-| `provider-nva-elb` + `-pip` | Management NAT: 50443 → primary:443, 50444 → secondary:443 |
-| `provider-nva-primary` | FreeBSD 15.1 ➜ OPNsense 26.7, trusted NIC `10.0.0.37` |
-| `provider-nva-secondary` | Same as the primary, trusted NIC `10.0.0.38` |
+| `Gateway-LoadBalance` | Gateway LB, frontend `FW` static `10.0.0.36`; HA ports; tunnels Internal 800/10800 and External 801/10801; TCP 443 probe |
+| `External-LoadBalance` + `provider-nva-PublicIP` | Management NAT: 50443 → primary:443, 50444 → secondary:443; outbound SNAT for the NVAs |
+| `provider-nva-Primary` | FreeBSD 15.1 ➜ OPNsense 26.7, trusted NIC `10.0.0.37` |
+| `provider-nva-Secondary` | Same as the primary, trusted NIC `10.0.0.38` |
 
 </details>
 
 <details>
 <summary><b>How an NVA is built</b></summary>
 
-The method is the same as [dmauser/opnazure](https://github.com/dmauser/opnazure):
+The NVAs, the GLB and the management LB are deployed by the **GatewayLoadBalancer** scenario of [dmauser/opnazure](https://github.com/dmauser/opnazure) (`ARM/main.json`); this repo only adds the consumer side, the chain and the exercises.
 
 1. Azure deploys the marketplace image `freebsd:freebsd-15_1:15_1-release-amd64-gen2-zfs` (Standard Gen2).
-2. The Custom Script extension (`CustomScriptForLinux` 1.5) `fetch`es [`scripts/configureopnsense.sh`](./scripts/configureopnsense.sh) from `OPN_BOOTSTRAP_URI`.
-3. The script writes the OPNsense config ([`glb-config-active-active-primary.xml`](./scripts/glb-config-active-active-primary.xml) or [`glb-config.xml`](./scripts/glb-config.xml)). It fills in the VXLAN endpoints, gateway, HA peer, hostname and the bcrypt password hash.
+2. The Custom Script extension (`CustomScriptForLinux` 1.5) `fetch`es [`configureopnsense.sh`](https://github.com/dmauser/opnazure/blob/master/scripts/configureopnsense.sh) from opnazure with the role `GLB-Primary` or `GLB-Secondary`.
+3. The script writes the OPNsense GLB config (`glb-config-active-active-primary.xml` or `glb-config.xml` in [opnazure/scripts](https://github.com/dmauser/opnazure/tree/master/scripts)). It fills in the VXLAN endpoints, gateway, HA peer, hostname and the bcrypt password hash.
 4. `opnsense-bootstrap -r 26.7` converts FreeBSD to OPNsense. WALinuxAgent and a boot hook (`25-glb-vxlan`) that re-asserts tunnels, MTU and bridge members are installed. The VM then reboots into OPNsense.
 
 </details>
@@ -903,7 +912,7 @@ The method is the same as [dmauser/opnazure](https://github.com/dmauser/opnazure
 | **Addressing** | The trusted subnet hosts **.4 / .5 / .6** are reserved for GLB, primary and secondary. They are written into the OPNsense config at deploy time. |
 | **MTU** | GLB requires ≥ 1550. Both NICs run at 4000; vxlan0, vxlan1 and bridge0 run at 1500. Bridge members must share one MTU. |
 | **Filtering** | Keep `net.link.bridge.pfil_member=1` (the default). With `0`, everything passes unfiltered. |
-| **Bootstrap source** | The NVAs download the scripts at first boot, so `OPN_BOOTSTRAP_URI` must serve your **pushed** changes. |
+| **Bootstrap source** | The NVAs download the template and scripts from dmauser/opnazure at deploy time. Set `OPNAZURE_REF` to a commit to pin them. |
 | **Management** | Only HTTPS is exposed (50443/50444). For SSH, use Bastion or a temporary NAT rule ([Exercise 5](#ex5)). |
 | **VM agent** | After the NVAs reboot into OPNsense, Azure reports the VM agent as *unresponsive*. `az vm run-command` and Custom Script updates on the NVAs hang, so manage them through the WebGUI or SSH. |
 
@@ -927,4 +936,4 @@ az group wait --deleted -n "${RG_PROVIDER:-glb-provider-rg}"
 
 ---
 
-<sub>OPNsense provisioning on Azure is based on [dmauser/opnazure](https://github.com/dmauser/opnazure). Architecture decision records: [docs/architecture](./docs/architecture/). The archived single-NVA template lives in [`archived/`](./archived/) and is no longer maintained.</sub>
+<sub>OPNsense provisioning on Azure comes from [dmauser/opnazure](https://github.com/dmauser/opnazure). Architecture decision records: [docs/architecture](./docs/architecture/). The NVAs are deployed from opnazure's GatewayLoadBalancer scenario. The archived single-NVA template lives in [`archived/`](./archived/) and is no longer maintained.</sub>

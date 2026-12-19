@@ -3,7 +3,7 @@
 # Jobs:
 #   1. bicep-build  — compile all top-level Bicep files (excludes archived/)
 #   2. bicep-lint   — lint all top-level Bicep files
-#   3. shellcheck   — static analysis on scripts/*.sh and deploy.azcli
+#   3. shellcheck   — static analysis on deploy.azcli (the NVA build lives in dmauser/opnazure)
 #
 # This workflow acts as the reviewer gate for PRs targeting main.
 # It does NOT deploy resources to Azure.
@@ -40,9 +40,6 @@ jobs:
       - name: Install Bicep CLI
         run: az bicep install
 
-      - name: Build glb-active-active.bicep
-        run: az bicep build --file bicep/glb-active-active.bicep --outfile /dev/null
-
       - name: Build any other top-level Bicep files (excluding archived/)
         run: |
           find bicep -maxdepth 1 -name '*.bicep' | while read -r f; do
@@ -67,9 +64,6 @@ jobs:
       - name: Install Bicep CLI
         run: az bicep install
 
-      - name: Lint glb-active-active.bicep
-        run: az bicep lint --file bicep/glb-active-active.bicep
-
       - name: Lint any other top-level Bicep files (excluding archived/)
         run: |
           find bicep -maxdepth 1 -name '*.bicep' | while read -r f; do
@@ -93,10 +87,3 @@ jobs:
       - name: Check deploy.azcli
         # deploy.azcli uses bash syntax — tell shellcheck explicitly
         run: shellcheck --shell=bash --severity=warning deploy.azcli
-
-      - name: Check scripts/*.sh
-        run: |
-          find scripts -name '*.sh' | while read -r f; do
-            echo "Checking: $f"
-            shellcheck --shell=bash --severity=warning "$f"
-          done
