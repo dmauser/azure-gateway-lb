@@ -104,7 +104,7 @@ az group wait --deleted -n glb-provider-rg
 ```bash
 az network lb frontend-ip show \
     -g glb-provider-rg \
-    --lb-name provider-nva-glb \
+    --lb-name Gateway-LoadBalance \
     --name FW \
     --query provisioningState \
     -o tsv
@@ -184,6 +184,9 @@ framework on this image.
 
 ### "cloud-init fetches stale configureopnsense.sh from GitHub" (Round 4)
 
+> [!NOTE]
+> Historical. The NVAs are now built by [dmauser/opnazure](https://github.com/dmauser/opnazure)'s GatewayLoadBalancer template; pin it with `OPNAZURE_REF=<commit>` instead of `OPN_BOOTSTRAP_URI`.
+
 **Symptom:** OPNsense bootstrap runs but uses the old 6-argument `configureopnsense.sh` interface
 or the pre-Phase-1 version with `python` calls. Bootstrap may appear to complete but VXLAN is not
 configured.
@@ -256,7 +259,7 @@ cloud-init status --long
 
 **Full error:**
 ```
-(InvalidGlobalResourceReference) Resource .../provider-nva-glb/frontendIPConfigurations/FW
+(InvalidGlobalResourceReference) Resource .../Gateway-LoadBalance/frontendIPConfigurations/FW
 referenced by .../consumer-elb was not found.
 ```
 
@@ -269,7 +272,7 @@ queryable before attempting the chain:
 
 ```bash
 until az network lb frontend-ip show -g "$provider_rg" \
-        --lb-name provider-nva-glb --name FW --query id -o tsv >/dev/null 2>&1; do
+        --lb-name Gateway-LoadBalance --name FW --query id -o tsv >/dev/null 2>&1; do
   # retries every 5 s, up to 120 s ceiling
 done
 ```
@@ -279,7 +282,7 @@ completes, then re-run:
 
 ```bash
 glbfeid=$(az network lb frontend-ip show \
-    -g "$provider_rg" --lb-name provider-nva-glb --name FW --query id -o tsv)
+    -g "$provider_rg" --lb-name Gateway-LoadBalance --name FW --query id -o tsv)
 az network lb frontend-ip update \
     -g "$consumer_rg" --name frontendip1 --lb-name consumer-elb \
     --public-ip-address consumer-elb-pip --gateway-lb "$glbfeid" --output none
@@ -392,13 +395,13 @@ nginx HTTP response alone.
 az network bastion ssh \
     --name provider-bastion \
     --resource-group "$provider_rg" \
-    --target-resource-id "$(az vm show -g "$provider_rg" -n provider-nva-primary --query id -o tsv)" \
+    --target-resource-id "$(az vm show -g "$provider_rg" -n provider-nva-Primary --query id -o tsv)" \
     --auth-type ssh-key \
     --username root \
     --ssh-key ~/.ssh/id_rsa
 
-# Via SSH NAT rule (if port 22 NAT configured on provider-nva-elb):
-provider_elb_pip=$(az network public-ip show -g "$provider_rg" --name provider-nva-elb-pip --query ipAddress -o tsv)
+# Via SSH NAT rule (if port 22 NAT configured on External-LoadBalance):
+provider_elb_pip=$(az network public-ip show -g "$provider_rg" --name provider-nva-PublicIP --query ipAddress -o tsv)
 ssh root@$provider_elb_pip -p <22-nat-frontend-port>
 ```
 
@@ -483,7 +486,7 @@ az account set --subscription "$PROVIDER_SUBSCRIPTION_ID"
 # 2. Capture the GLB frontend IP resource ID while in provider context
 glbfeid=$(az network lb frontend-ip show \
     -g "$provider_rg" \
-    --lb-name provider-nva-glb \
+    --lb-name Gateway-LoadBalance \
     --name FW \
     --query id \
     --output tsv)
@@ -530,7 +533,7 @@ The OPNsense web interface is reachable via HTTPS through the provider ELB inbou
 # Get provider ELB public IP
 az network public-ip show \
     -g glb-provider-rg \
-    --name provider-nva-elb-pip \
+    --name provider-nva-PublicIP \
     --query ipAddress -o tsv
 ```
 
@@ -551,7 +554,7 @@ Your browser will show a certificate warning — accept and proceed (self-signed
 az network bastion ssh \
     --name provider-bastion \
     --resource-group glb-provider-rg \
-    --target-resource-id "<provider-nva-primary-vm-resource-id>" \
+    --target-resource-id "<provider-nva-Primary-vm-resource-id>" \
     --auth-type password \
     --username root
 ```
@@ -655,7 +658,7 @@ OPNsense `configureopnsense.sh` (post-Round-1) enables SSH. Default credentials:
 
 Access paths:
 - **Via Bastion** (if `BASTION_DEPLOY=true`): `az network bastion ssh` (see [OPNsense Access](#opnsense-access))
-- **Via provider-nva-elb NAT** (if SSH NAT rule is configured): `ssh root@<provider-elb-pip> -p <nat-port>`
+- **Via External-LoadBalance NAT** (if SSH NAT rule is configured): `ssh root@<provider-elb-pip> -p <nat-port>`
 - **Note:** Current Bicep only creates NAT rules for port 443 (50443 → primary, 50444 → secondary). No default port 22 NAT rule. Deploy with `BASTION_DEPLOY=true` for SSH access, or add an SSH NAT rule manually.
 
 ---

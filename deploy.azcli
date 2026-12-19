@@ -12,6 +12,12 @@
 #   ADMIN_USERNAME      — VM admin username         (default: azureuser)
 #   BASTION_DEPLOY      — Deploy Bastion hosts      (default: false)
 #   SUBSCRIPTION_ID     — Switch to this subscription before deploying (optional)
+#   OPNSENSE_PASSWORD   — OPNsense root password for the NVAs (default: opnsense)
+#   OPN_VERSION         — OPNsense release to bootstrap  (default: 26.7)
+#   OPNAZURE_REF        — dmauser/opnazure branch, tag or commit whose
+#                         GatewayLoadBalancer template deploys the NVAs (default: master)
+#   MGMT_SOURCE_IP      — Source allowed to the NVA WebGUI/SSH, e.g. 203.0.113.10/32
+#                         (default: * = any)
 #   SSH_PUBLIC_KEY      — [Debug/optional] SSH public key for post-deploy SSH access
 #                         to the consumer VM; not required for deployment.
 #
@@ -88,7 +94,8 @@ RG_CONSUMER="${RG_CONSUMER:-glb-consumer-rg}"
 RG_PROVIDER="${RG_PROVIDER:-glb-provider-rg}"
 ADMIN_USERNAME="${ADMIN_USERNAME:-azureuser}"
 BASTION_DEPLOY="${BASTION_DEPLOY:-false}"
-OPN_BOOTSTRAP_URI="${OPN_BOOTSTRAP_URI:-https://raw.githubusercontent.com/dmauser/azure-gateway-lb/main/scripts/}"
+OPNAZURE_REF="${OPNAZURE_REF:-master}"
+MGMT_SOURCE_IP="${MGMT_SOURCE_IP:-*}"
 OPN_VERSION="${OPN_VERSION:-26.7}"
 OPNSENSE_PASSWORD="${OPNSENSE_PASSWORD:-}"
 
@@ -309,37 +316,43 @@ az network vnet subnet create \
     --address-prefix "$providerinternalcidr" \
     --output none
 
-# 2) Deploy both OPNsense NVAs via Bicep (active-active topology)
-# TempPassword is used only during initial OPNsense bootstrap — not retained post-deployment.
-# Post-deploy: access OPNsense via provider-nva-elb Public IP on port 50443 (primary), 50444 (secondary).
-# It is recommended to manage only primary and synchronize configuration with secondary via OPNsense HA sync.
+# 2) Deploy both OPNsense NVAs and the Gateway Load Balancer from dmauser/opnazure
+# The opnazure template (scenario GatewayLoadBalancer) builds FreeBSD 15.1 -> OPNsense with
+# opnsense-bootstrap, configures both VXLAN tunnels (Internal VNI 800/UDP 10800, External
+# VNI 801/UDP 10801) bridged on each NVA, and creates:
+#   Gateway-LoadBalance   GLB, frontend "FW" = .4 of the trusted subnet (10.0.0.36), HA ports, TCP 443 probe
+#   External-LoadBalance  management NAT 50443 -> primary:443, 50444 -> secondary:443, outbound SNAT
+#   ${nva}-Primary / ${nva}-Secondary   trusted NICs at .5 / .6 (10.0.0.37 / 10.0.0.38)
 # OPNsense credentials: root / $OPNSENSE_PASSWORD (default "opnsense" when unset).
-temp_password="GlbLab$(openssl rand -hex 6)Az1!"
+# Manage the primary only; HA sync pushes the configuration to the secondary.
+opnazure_raw="https://raw.githubusercontent.com/dmauser/opnazure/${OPNAZURE_REF}"
+nva_params=(
+    scenarioOption=GatewayLoadBalancer
+    virtualMachineName="$nva"
+    virtualMachineSize=Standard_B2s
+    existingvirtualNetwork=existing
+    virtualNetworkName=provider-vnet
+    existingUntrustedSubnetName=external
+    existingTrustedSubnetName=internal
+    OpnScriptURI="${opnazure_raw}/scripts/"
+    OpnVersion="$OPN_VERSION"
+    ManagementSourceIP="$MGMT_SOURCE_IP"
+    AcceptFreeBSDTerms=false
+)
+if [[ -n "$OPNSENSE_PASSWORD" ]]; then nva_params+=(OpnSensePassword="$OPNSENSE_PASSWORD"); fi
 
 az deployment group create \
     --name "${nva}-deploy" \
     --resource-group "$provider_rg" \
-    --template-file "${SCRIPT_DIR}/bicep/glb-active-active.bicep" \
-    --parameters \
-        virtualMachineSize=Standard_B2s \
-        virtualMachineName="$nva" \
-        TempUsername="$ADMIN_USERNAME" \
-        TempPassword="$temp_password" \
-        existingVirtualNetworkName=provider-vnet \
-        existingUntrustedSubnet=external \
-        existingTrustedSubnet=internal \
-        PublicIPAddressSku=Standard \
-        bootstrapUri="$OPN_BOOTSTRAP_URI" \
-        OpnVersion="$OPN_VERSION" \
-        OpnSensePassword="$OPNSENSE_PASSWORD" \
-        AcceptFreeBSDTerms=false \
+    --template-uri "${opnazure_raw}/ARM/main.json" \
+    --parameters "${nva_params[@]}" \
     --output none
-# The deployment ends when configureopnsense.sh finishes on both NVAs (Custom Script extension);
+# The deployment ends when the bootstrap script finishes on both NVAs (Custom Script extension);
 # each NVA then reboots into OPNsense about 1 minute later (allow ~5 minutes before testing).
 
-# Get provider-nva-elb Public IP to manage both OPNsense instances
-echo "Provider NVA ELB Public IP (use port 50443 for primary, 50444 for secondary management):"
-az network public-ip show -g "$provider_rg" --name provider-nva-elb-pip --query ipAddress -o tsv
+# Get the External-LoadBalance public IP to manage both OPNsense instances
+echo "Provider NVA management public IP (use port 50443 for primary, 50444 for secondary management):"
+az network public-ip show -g "$provider_rg" --name "${nva}-PublicIP" --query ipAddress -o tsv
 
 # 3) Deploy Bastion for provider (Optional — set BASTION_DEPLOY=true to enable)
 # You can access OPNsense by SSH via Bastion to perform troubleshooting.
@@ -367,10 +380,10 @@ if [[ "${BASTION_DEPLOY}" == "true" ]]; then
 fi
 
 # ==============================================================================
-#### Build a chain between consumer-elb and provider-nva-glb
+#### Build a chain between consumer-elb and Gateway-LoadBalance
 # ==============================================================================
 # The GLB frontend IP config resource ID is required to chain consumer ELB to the GLB.
-# provider-nva-glb is deployed by the Bicep template above; its frontend is named "FW".
+# Gateway-LoadBalance is deployed by the opnazure template above; its frontend is named "FW".
 
 # Check current subscription
 az account list --query "[?isDefault == \`true\`].{Name:name, IsDefault:isDefault}" -o table
@@ -380,12 +393,12 @@ az account list --query "[?isDefault == \`true\`].{Name:name, IsDefault:isDefaul
 
 # Wait for GLB frontend IP to be queryable — ARM propagation can lag 60–120 s after Bicep
 # deploy completion, causing "InvalidGlobalResourceReference" on the first chain attempt.
-echo "Waiting for GLB frontend IP (provider-nva-glb/FW) to be queryable..."
+echo "Waiting for GLB frontend IP (Gateway-LoadBalance/FW) to be queryable..."
 glb_attempt=0
 glb_max=24  # 24 × 5 s = 120 s hard ceiling
 until az network lb frontend-ip show \
         -g "$provider_rg" \
-        --lb-name provider-nva-glb \
+        --lb-name Gateway-LoadBalance \
         --name FW \
         --query id \
         -o tsv >/dev/null 2>&1; do
@@ -399,10 +412,10 @@ until az network lb frontend-ip show \
 done
 echo "GLB frontend IP queryable — proceeding with chain."
 
-# Set Gateway Load Balancer (provider-nva-glb) frontend resource ID as variable
+# Set Gateway Load Balancer (Gateway-LoadBalance) frontend resource ID as variable
 glbfeid=$(az network lb frontend-ip show \
     -g "$provider_rg" \
-    --lb-name provider-nva-glb \
+    --lb-name Gateway-LoadBalance \
     --name FW \
     --query id \
     --output tsv | tr -d '\r')  # strip CR: az on Windows/Git Bash emits CRLF
@@ -411,7 +424,7 @@ echo "GLB Frontend IP Config ID: $glbfeid"
 # If provider and consumer are in different subscriptions, switch to consumer sub here:
 # az account set --subscription "$CONSUMER_SUBSCRIPTION_ID"
 
-# Add chain between consumer-elb and provider-nva-glb
+# Add chain between consumer-elb and Gateway-LoadBalance
 # This is the core Gateway LB "bump-in-the-wire" linkage:
 # all consumer traffic now traverses the OPNsense NVA before delivery to the backend.
 az network lb frontend-ip update \
@@ -422,8 +435,8 @@ az network lb frontend-ip update \
     --gateway-lb "$glbfeid" \
     --output none
 
-# Validate chain between consumer-elb and provider-nva-glb
-# In case you see a resource ID, there is a chain between consumer-elb and provider-nva-glb.
+# Validate chain between consumer-elb and Gateway-LoadBalance
+# In case you see a resource ID, there is a chain between consumer-elb and Gateway-LoadBalance.
 # Empty output means there's no chain.
 echo "GLB chain validation (should show a resource ID if chained):"
 az network lb frontend-ip show \
@@ -478,7 +491,7 @@ echo "psping -t $consumerelbpip:50000"
 # tcpdump -n -i vxlan1 host 8.8.8.8
 
 # ==============================================================================
-#### Remove chain between consumer-elb and provider-nva-glb (when needed)
+#### Remove chain between consumer-elb and Gateway-LoadBalance (when needed)
 # ==============================================================================
 # az network lb frontend-ip update \
 #     -g "$consumer_rg" \
