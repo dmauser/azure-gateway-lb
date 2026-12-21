@@ -711,7 +711,7 @@ curl → Consumer ELB (172.182.235.76) → GLB frontend (10.0.0.36)
 - Consumer ELB PIP: `172.182.235.76`
 - Provider ELB PIP: `57.154.10.156`
 - GLB frontend IP: `10.0.0.36` (private, trusted subnet 10.0.0.32/27)
-- GLB frontend resource ID: `/subscriptions/36ead89c-e817-4abc-ae66-5d29d23995bb/resourceGroups/rg-glb-provider-quorra/providers/Microsoft.Network/loadBalancers/provider-nva-glb/frontendIPConfigurations/FW`
+- GLB frontend resource ID: `/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-glb-provider-quorra/providers/Microsoft.Network/loadBalancers/provider-nva-glb/frontendIPConfigurations/FW`
 
 ---
 
@@ -1332,7 +1332,7 @@ This is a **platform-level incompatibility**: the extension handler's own Python
 | Affected VMs | `provider-nva-primary`, `provider-nva-secondary` (both) |
 | FreeBSD version | `14_4-release-amd64-gen2-ufs` |
 | Region | westus3 |
-| Subscription | MSDN_Dmauser (`36ead89c-e817-4abc-ae66-5d29d23995bb`) |
+| Subscription | MSDN_Dmauser (`00000000-0000-0000-0000-000000000000`) |
 | Failure stage | `--install` (handler self-install, before custom script runs) |
 | Deploy log | `deploy-round2.log` in repo root |
 

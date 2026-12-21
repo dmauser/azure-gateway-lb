@@ -34,10 +34,10 @@ Inbound, Internet client → consumer-vm (`curl http://172.182.232.59`):
 
 ```
 hn1     10.0.0.36.62190 > 10.0.0.37.10801: UDP, length 74          <- External tunnel
-vxlan1  47.187.112.62.62125 > 172.182.232.59.80: Flags [S]   .750955  <- arrives on glbext
-vxlan0  47.187.112.62.62125 > 172.182.232.59.80: Flags [S]   .750967  <- bridged out glbint
-vxlan0  172.182.232.59.80 > 47.187.112.62.62125: Flags [S.]  .753012  <- reply arrives on glbint
-vxlan1  172.182.232.59.80 > 47.187.112.62.62125: Flags [S.]  .753023  <- bridged out glbext
+vxlan1  203.0.113.10.62125 > 172.182.232.59.80: Flags [S]   .750955  <- arrives on glbext
+vxlan0  203.0.113.10.62125 > 172.182.232.59.80: Flags [S]   .750967  <- bridged out glbint
+vxlan0  172.182.232.59.80 > 203.0.113.10.62125: Flags [S.]  .753012  <- reply arrives on glbint
+vxlan1  172.182.232.59.80 > 203.0.113.10.62125: Flags [S.]  .753023  <- bridged out glbext
 ```
 
 Outbound, consumer-vm → Internet (`curl http://example.com` on consumer-vm):

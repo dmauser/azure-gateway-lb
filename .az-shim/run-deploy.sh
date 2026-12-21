@@ -6,5 +6,5 @@ export RG_CONSUMER='rg-glb-consumer-quorra'
 export RG_PROVIDER='rg-glb-provider-quorra'
 export ADMIN_USERNAME='azureuser'
 export BASTION_DEPLOY='false'
-export SUBSCRIPTION_ID='36ead89c-e817-4abc-ae66-5d29d23995bb'
+export SUBSCRIPTION_ID="${SUBSCRIPTION_ID:-}"
 bash ./deploy.azcli 2>&1 | /usr/bin/tee deploy-round6.log
