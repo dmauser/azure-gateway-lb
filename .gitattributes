@@ -6,3 +6,4 @@
 
 # Shell scripts target FreeBSD/Linux — keep LF endings
 *.sh text eol=lf
+*.azcli text eol=lf

@@ -6,3 +6,7 @@
 .squad/.scratch/
 # Squad: SubSquad activation file (local to this machine)
 .squad-workstream
+
+# Local deployment logs (they can contain subscription names and IPs)
+*.log
+scribe_*.json

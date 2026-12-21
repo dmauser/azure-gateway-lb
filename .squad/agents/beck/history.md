@@ -31,7 +31,7 @@ The team has tried THREE bootstrap mechanisms on `thefreebsdfoundation/freebsd-1
 - OPNsense XML serial console enabled (`a59774b`) — keep, this is for debug not bootstrap.
 - Consumer-vm Trusted Launch + cloud-init — works ✅, leave alone.
 
-**Keys to deploy:** SSH key at `~/.ssh/id_ed25519`. Subscription `MSDN_Dmauser` (id `36ead89c-e817-4abc-ae66-5d29d23995bb`). Region `westus3`. RGs `rg-glb-consumer-quorra`, `rg-glb-provider-quorra`.
+**Keys to deploy:** SSH key at `~/.ssh/id_ed25519`. Subscription `MSDN_Dmauser` (id `00000000-0000-0000-0000-000000000000`). Region `westus3`. RGs `rg-glb-consumer-quorra`, `rg-glb-provider-quorra`.
 
 ## Learnings
 

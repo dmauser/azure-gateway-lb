@@ -86,4 +86,4 @@ jobs:
 
       - name: Check deploy.azcli
         # deploy.azcli uses bash syntax — tell shellcheck explicitly
-        run: shellcheck --shell=bash --severity=warning deploy.azcli
+        run: shellcheck --shell=bash --severity=warning deploy.azcli cleanup.sh

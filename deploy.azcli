@@ -12,12 +12,13 @@
 #   ADMIN_USERNAME      — VM admin username         (default: azureuser)
 #   BASTION_DEPLOY      — Deploy Bastion hosts      (default: false)
 #   SUBSCRIPTION_ID     — Switch to this subscription before deploying (optional)
-#   OPNSENSE_PASSWORD   — OPNsense root password for the NVAs (default: opnsense)
+#   OPNSENSE_PASSWORD   — OPNsense root password for the NVAs (12+ characters).
+#                         Default: the consumer VM password (ADMIN_PASSWORD).
 #   OPN_VERSION         — OPNsense release to bootstrap  (default: 26.7)
 #   OPNAZURE_REF        — dmauser/opnazure branch, tag or commit whose
 #                         GatewayLoadBalancer template deploys the NVAs (default: master)
 #   MGMT_SOURCE_IP      — Source allowed to the NVA WebGUI/SSH, e.g. 203.0.113.10/32
-#                         (default: * = any)
+#                         (default: your public IP /32; '*' is refused)
 #   SSH_PUBLIC_KEY      — [Debug/optional] SSH public key for post-deploy SSH access
 #                         to the consumer VM; not required for deployment.
 #
@@ -25,7 +26,7 @@
 #   bash deploy.azcli
 #
 # USAGE (non-interactive / CI — set ADMIN_PASSWORD to skip prompt):
-#   ADMIN_PASSWORD='MyP@ssw0rd!' bash deploy.azcli
+#   ADMIN_PASSWORD='<your-password>' bash deploy.azcli
 #
 # NOTE: Run 'az login' before executing this script.
 # ==============================================================================
@@ -40,7 +41,9 @@ export MSYS_NO_PATHCONV=1
 # --- Preflight checks ---
 # ==============================================================================
 
+command -v az >/dev/null 2>&1 || { echo "ERROR: Azure CLI (az) not found. Install it first." >&2; exit 1; }
 az account show >/dev/null 2>&1 || { echo "ERROR: Run 'az login' first." >&2; exit 1; }
+start_time=$(date +%s)
 
 az bicep version >/dev/null 2>&1 || az bicep install
 
@@ -95,7 +98,7 @@ RG_PROVIDER="${RG_PROVIDER:-glb-provider-rg}"
 ADMIN_USERNAME="${ADMIN_USERNAME:-azureuser}"
 BASTION_DEPLOY="${BASTION_DEPLOY:-false}"
 OPNAZURE_REF="${OPNAZURE_REF:-master}"
-MGMT_SOURCE_IP="${MGMT_SOURCE_IP:-*}"
+MGMT_SOURCE_IP="${MGMT_SOURCE_IP:-}"
 OPN_VERSION="${OPN_VERSION:-26.7}"
 OPNSENSE_PASSWORD="${OPNSENSE_PASSWORD:-}"
 
@@ -116,7 +119,24 @@ nva=provider-nva
 
 # My public IP — used to restrict SSH access to Azure VMs from your IP only
 # Replace mypip manually if curl fails (e.g. in Cloud Shell behind proxy): mypip="1.1.1.1"
-mypip=$(curl -4 -s ifconfig.io | tr -d '\r')
+mypip=$(curl -4 -s --max-time 10 ifconfig.io | tr -d '\r' || true)
+if [[ ! "$mypip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "ERROR: Could not detect your public IP. Set it and rerun, for example:" >&2
+  echo "  mypip=203.0.113.10 (edit this script) or MGMT_SOURCE_IP=203.0.113.10/32 for the NVAs" >&2
+  exit 1
+fi
+# The NVA WebGUI/SSH are reachable from one source only. Never open them to any.
+MGMT_SOURCE_IP="${MGMT_SOURCE_IP:-${mypip}/32}"
+if [[ "$MGMT_SOURCE_IP" == "*" || "$MGMT_SOURCE_IP" == "0.0.0.0/0" || "$MGMT_SOURCE_IP" == "Internet" ]]; then
+  echo "ERROR: MGMT_SOURCE_IP must be one IP or CIDR, not '$MGMT_SOURCE_IP'." >&2
+  exit 1
+fi
+# The NVAs get the consumer VM password unless OPNSENSE_PASSWORD is set.
+OPNSENSE_PASSWORD="${OPNSENSE_PASSWORD:-$ADMIN_PASSWORD}"
+if [[ "${#OPNSENSE_PASSWORD}" -lt 12 ]]; then
+  echo "ERROR: OPNSENSE_PASSWORD must be at least 12 characters." >&2
+  exit 1
+fi
 
 # ==============================================================================
 # --- Subscription selection ---
@@ -128,10 +148,8 @@ if [[ -n "${SUBSCRIPTION_ID:-}" ]]; then
   echo "Active subscription set to: $SUBSCRIPTION_ID"
 fi
 
-#List all your subscriptions
-az account list -o table --query "[].{Name:name, IsDefault:isDefault}"
-#List default Subscription being used
-az account list --query "[?isDefault == \`true\`].{Name:name, IsDefault:isDefault}" -o table
+# Show the subscription in use (only that one: listing all of them ends up in shared logs)
+echo "Subscription: $(az account show --query name -o tsv | tr -d '\r')"
 
 echo ""
 echo "Deploying consumer side to: $consumer_rg in $consumer_location"
@@ -323,7 +341,7 @@ az network vnet subnet create \
 #   Gateway-LoadBalance   GLB, frontend "FW" = .4 of the trusted subnet (10.0.0.36), HA ports, TCP 443 probe
 #   External-LoadBalance  management NAT 50443 -> primary:443, 50444 -> secondary:443, outbound SNAT
 #   ${nva}-Primary / ${nva}-Secondary   trusted NICs at .5 / .6 (10.0.0.37 / 10.0.0.38)
-# OPNsense credentials: root / $OPNSENSE_PASSWORD (default "opnsense" when unset).
+# OPNsense credentials: root / $OPNSENSE_PASSWORD (the consumer VM password unless set).
 # Manage the primary only; HA sync pushes the configuration to the secondary.
 opnazure_raw="https://raw.githubusercontent.com/dmauser/opnazure/${OPNAZURE_REF}"
 nva_params=(
@@ -338,8 +356,8 @@ nva_params=(
     OpnVersion="$OPN_VERSION"
     ManagementSourceIP="$MGMT_SOURCE_IP"
     AcceptFreeBSDTerms=false
+    OpnSensePassword="$OPNSENSE_PASSWORD"
 )
-if [[ -n "$OPNSENSE_PASSWORD" ]]; then nva_params+=(OpnSensePassword="$OPNSENSE_PASSWORD"); fi
 
 az deployment group create \
     --name "${nva}-deploy" \
@@ -384,9 +402,6 @@ fi
 # ==============================================================================
 # The GLB frontend IP config resource ID is required to chain consumer ELB to the GLB.
 # Gateway-LoadBalance is deployed by the opnazure template above; its frontend is named "FW".
-
-# Check current subscription
-az account list --query "[?isDefault == \`true\`].{Name:name, IsDefault:isDefault}" -o table
 
 # If provider and consumer are in different subscriptions, switch to provider sub here:
 # az account set --subscription "$PROVIDER_SUBSCRIPTION_ID"
@@ -474,6 +489,8 @@ echo ""
 # Tests on Windows (run output on Windows command line):
 echo "psping -t $consumerelbpip:80"
 echo "psping -t $consumerelbpip:50000"
+echo ""
+echo "Elapsed: $(( ($(date +%s) - start_time) / 60 )) minutes. Clean up with: bash cleanup.sh"
 
 # Use Linux (requires nmap and hping3 packages)
 # sudo hping3 $consumerelbpip -S -p 50000
@@ -525,11 +542,7 @@ echo "psping -t $consumerelbpip:50000"
 # ==============================================================================
 #### Clean up lab
 # ==============================================================================
-# cleanup() {
-#   az group delete -n "$RG_CONSUMER" --yes --no-wait
-#   az group delete -n "$RG_PROVIDER" --yes --no-wait
-# }
-# cleanup  # uncomment to run
+# Run: bash cleanup.sh   (deletes both resource groups after a confirmation)
 
 # ==============================================================================
 #### Troubleshooting / Advanced validations

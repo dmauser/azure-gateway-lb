@@ -6,27 +6,32 @@
 ![OPNsense](https://img.shields.io/badge/OPNsense-26.7-D94F00?logo=opnsense&logoColor=white)
 ![FreeBSD](https://img.shields.io/badge/FreeBSD-15.1-AB2B28?logo=freebsd&logoColor=white)
 ![Bicep](https://img.shields.io/badge/IaC-Bicep-5C2D91)
+![Level](https://img.shields.io/badge/level-300-blue)
+![Time](https://img.shields.io/badge/time-~90%20min-informational)
+![Cost](https://img.shields.io/badge/cost-~%240.19%2Fh-orange)
 ![Validated](https://img.shields.io/badge/end--to--end-validated%20Dec%202026-2EA043)
 
 This hands-on lab builds a complete **Gateway Load Balancer (GLB)** environment. A consumer web app sits behind a public load balancer, and its traffic is chained to a provider-side pair of active-active **OPNsense** NVAs. You then write firewall rules, watch packets inside the **VXLAN** tunnels, and see why GLB makes NVA insertion simple.
 
 > [!TIP]
-> In a hurry? Jump to the [Quick start](#quick-start). One command deploys everything in about 15–20 minutes.
-
----
+> In a hurry? Jump to [Step 1](#step1). One command deploys everything in about 15–20 minutes.
 
 ## 📑 Contents
 
 | | Section | What you get |
 |---|---|---|
 | 🎯 | [What you'll learn](#what-youll-learn) | Goals of the lab |
+| 💡 | [Why this matters](#why-this-matters) | The problem GLB solves, and its trade-offs |
 | 🗺️ | [Architecture](#architecture) | Topology, VXLAN tunnels and packet walk |
+| 🧠 | [Key concepts](#key-concepts) | Chaining, tunnels, HA ports, MTU, HA sync |
 | ✅ | [Prerequisites](#prerequisites) | What you need before you start |
-| 🚀 | [Quick start](#quick-start) | One-command deployment (recommended) |
-| 🧭 | [Other ways to deploy](#other-ways-to-deploy) | Deploy to Azure button · step-by-step CLI |
-| 🧪 | [Lab walkthrough](#lab-walkthrough) | Thirteen exercises, each with its expected result |
-| 📚 | [Reference](#reference) | Settings, resources, addressing, constraints |
-| 🧹 | [Cleanup](#cleanup) | Remove everything |
+| 💰 | [Estimated cost](#estimated-cost) | What runs and what it costs per hour |
+| 🚀 | [Steps 1–4](#step1) | Deploy, confirm the default deny, allow inbound, allow outbound |
+| 🔬 | [Validate the lab](#validate) | Every test and its expected result |
+| 🩺 | [Troubleshooting](#troubleshooting) | Symptom → cause → fix |
+| 🧹 | [Clean up](#cleanup) | Remove everything |
+| 🧪 | [Challenges](#challenges) | Nine exercises: tunnels, HA, monitoring, IDS/IPS, MTU |
+| 📚 | [References](#references) | Public docs, lab resources and constraints |
 
 ---
 
@@ -46,6 +51,23 @@ This hands-on lab builds a complete **Gateway Load Balancer (GLB)** environment.
 [Microsoft Learn: Gateway Load Balancer](https://learn.microsoft.com/azure/load-balancer/gateway-overview) ·
 [John Savill's deep dive (video)](https://www.youtube.com/watch?v=JLx7ZFzjdSs) ·
 [Jose Moreno: What language does the Azure Gateway Load Balancer speak?](https://blog.cloudtrooper.net/2021/11/11/what-language-does-the-azure-gateway-load-balancer-speak/)
+
+---
+
+<a id="why-this-matters"></a>
+
+## 💡 Why this matters
+
+Putting a firewall in front of an app in Azure usually means route tables on every subnet, SNAT so replies come back through the same firewall, and peering between the app VNet and the security VNet. Each of those is one more thing that can let traffic bypass the firewall when someone changes a subnet, adds a spoke or redeploys the app.
+
+A **Gateway Load Balancer** inserts the firewalls at the public load balancer frontend instead:
+
+- **Transparent:** the app keeps its own address space and routing. The client source IP reaches the app unchanged, so there's no SNAT to undo.
+- **Symmetric by design:** both directions of a flow go to the same NVA, so stateful inspection works without route tricks.
+- **Decoupled:** the consumer and the provider can be in different VNets, subscriptions or tenants. One NVA pair can protect many apps.
+- **Highly available:** the GLB health-probes the NVAs and spreads flows across them.
+
+The trade-offs: it covers **north–south** traffic to public Standard Load Balancer frontends (or instance public IPs), not east–west between VNets. The NVA has to speak VXLAN and run an MTU of at least 1550. And the chain and processed data are billed on top of the load balancers. This is the pattern network virtual appliance vendors use to offer firewalling as a service on Azure.
 
 ---
 
@@ -117,6 +139,21 @@ Outbound traffic starts at the consumer, so it enters on **vxlan0 / glbint** and
 
 ---
 
+<a id="key-concepts"></a>
+
+## 🧠 Key concepts
+
+| Concept | What to know | Read more |
+|---|---|---|
+| **Chaining** | A public LB frontend (or a VM's public IP) points at a GLB frontend. From then on, traffic to that frontend is sent to the GLB first. Removing the chain bypasses the NVAs instantly. | [Gateway Load Balancer overview](https://learn.microsoft.com/azure/load-balancer/gateway-overview) |
+| **Tunnel interfaces** | The GLB backend pool has an **internal** and an **external** VXLAN tunnel, each with its own VNI and UDP port. Traffic from the Internet arrives on the external tunnel; traffic from the consumer arrives on the internal one. | [Gateway Load Balancer overview](https://learn.microsoft.com/azure/load-balancer/gateway-overview) |
+| **HA ports** | One load-balancing rule for all ports and protocols, so every flow reaches an NVA. Flows are hashed, so each NVA must carry the same rules. | [HA ports overview](https://learn.microsoft.com/azure/load-balancer/load-balancer-ha-ports-overview) |
+| **MTU** | VXLAN adds about 50 bytes, so the NVA NICs need an MTU of at least 1550 for full-size packets to pass. | [Gateway Load Balancer overview](https://learn.microsoft.com/azure/load-balancer/gateway-overview) |
+| **Active-active with config sync** | Both NVAs pass traffic at the same time. You change rules on the primary and push them to the secondary with XMLRPC sync. | [OPNsense high availability](https://docs.opnsense.org/manual/hacarp.html) |
+| **Filtering on a bridge** | Each NVA bridges its two tunnels. pf filters the bridge members, so the rules you write on `glbext` and `glbint` decide what passes. | [OPNsense bridging](https://docs.opnsense.org/manual/how-tos/lan_bridge.html) |
+
+---
+
 <a id="prerequisites"></a>
 
 ## ✅ Prerequisites
@@ -130,16 +167,36 @@ Outbound traffic starts at the consumer, so it enters on **vxlan0 / glbint** and
 
 ---
 
-<a id="quick-start"></a>
+<a id="estimated-cost"></a>
 
-<details open>
-<summary><h2>🚀 Quick start</h2></summary>
+## 💰 Estimated cost
+
+Pay-as-you-go in West US 2 (the default region), checked December 2026 with the [Azure retail prices API](https://learn.microsoft.com/rest/api/cost-management/retail-prices/azure-retail-prices). Prices vary by region and change over time: check the [Azure pricing calculator](https://azure.microsoft.com/pricing/calculator/).
+
+| Resource | Quantity | Approx. per hour |
+|---|---|---|
+| OPNsense NVAs, `Standard_B2s` | 2 | $0.083 |
+| Consumer VM, `Standard_B1s` | 1 | $0.010 |
+| Standard Load Balancers (`consumer-elb`, `External-LoadBalance`) | 2 | $0.050 |
+| Gateway Load Balancer + one chain | 1 | $0.023 |
+| Standard public IPs | 2 | $0.010 |
+| Managed OS disks | 3 | ~$0.010 |
+| **Total** | | **~$0.19/h (about $4.50 per day)** |
+| *Optional:* Azure Bastion Basic (`BASTION_DEPLOY=true`) | 2 | +$0.38 |
+
+Data through the GLB is billed at $0.004/GB, which is negligible for this lab. Run [Clean up](#cleanup) as soon as you're done.
+
+---
+
+<a id="step1"></a>
+
+## 🚀 Step 1 – Deploy the lab
 
 ```bash
 git clone https://github.com/dmauser/azure-gateway-lb.git && cd azure-gateway-lb
 
-export OPNSENSE_PASSWORD='<strong password for the OPNsense root user>'
-bash deploy.azcli          # prompts for the consumer VM admin password
+bash deploy.azcli          # prompts for a password: the consumer VM and the OPNsense root user both get it
+# Optional: export OPNSENSE_PASSWORD='<another password>' first to give OPNsense its own
 ```
 
 **What `deploy.azcli` does, in order:**
@@ -150,7 +207,7 @@ bash deploy.azcli          # prompts for the consumer VM admin password
 4. **Chains** `consumer-elb` to `Gateway-LoadBalance`, then prints the public IPs you need.
 
 > [!IMPORTANT]
-> When the script finishes, the chain is already active and the NVAs **deny everything by default**, so `curl` to the consumer IP times out. That is expected. [Exercise 3](#ex3) opens the door. Each NVA reboots into OPNsense about 1 minute after the deployment completes; allow about 5 minutes before you log in.
+> When the script finishes, the chain is already active and the NVAs **deny everything by default**, so `curl` to the consumer IP times out. That is expected. [Step 3](#step3) opens the door. Each NVA reboots into OPNsense about 1 minute after the deployment completes; allow about 5 minutes before you log in.
 
 <details>
 <summary><b>⚙️ Optional settings (environment variables)</b></summary>
@@ -158,7 +215,7 @@ bash deploy.azcli          # prompts for the consumer VM admin password
 | Variable | Default | Description |
 |---|---|---|
 | `ADMIN_PASSWORD` | *(prompt)* | Consumer VM admin password (12–72 chars, 3 of: upper, lower, digit, symbol). Set it for unattended runs. |
-| `OPNSENSE_PASSWORD` | `opnsense` | OPNsense `root` password (WebGUI and SSH) on both NVAs. It is also the HA sync password. **Set it.** |
+| `OPNSENSE_PASSWORD` | the consumer VM password | OPNsense `root` password (WebGUI and SSH) on both NVAs, 12+ characters. It is also the HA sync password. |
 | `SUBSCRIPTION_ID` | current | Switch to this subscription before deploying. |
 | `LOCATION` | `westus2` | Region for all resources. |
 | `RG_CONSUMER` | `glb-consumer-rg` | Consumer resource group. |
@@ -167,7 +224,7 @@ bash deploy.azcli          # prompts for the consumer VM admin password
 | `BASTION_DEPLOY` | `false` | `true` adds Azure Bastion to both VNets. |
 | `OPN_VERSION` | `26.7` | OPNsense series. It must be built on FreeBSD 15 (26.7 or later). |
 | `OPNAZURE_REF` | `master` | Branch, tag or commit of [dmauser/opnazure](https://github.com/dmauser/opnazure) whose template and bootstrap scripts build the NVAs. Pin a commit to freeze the lab. |
-| `MGMT_SOURCE_IP` | `*` | Source allowed to the NVA WebGUI (50443/50444) and SSH, for example `203.0.113.10/32`. |
+| `MGMT_SOURCE_IP` | your public IP `/32` | Source allowed to the NVA WebGUI (50443/50444) and SSH, for example `203.0.113.10/32`. The script refuses `*`. If it can't detect your IP (for example behind some proxies), set this. |
 
 Example unattended run:
 
@@ -179,14 +236,10 @@ bash deploy.azcli
 
 </details>
 
-</details>
-
----
-
 <a id="other-ways-to-deploy"></a>
 
 <details>
-<summary><h2>🧭 Other ways to deploy</h2></summary>
+<summary><h3>🧭 Other ways to deploy</h3></summary>
 
 ### Option B — Deploy to Azure (provider side only)
 
@@ -342,13 +395,9 @@ The running test switches from `Test Website on consumer-vm` to timeouts within 
 
 </details>
 
----
+### Set the lab variables
 
-<a id="lab-walkthrough"></a>
-
-## 🧪 Lab walkthrough
-
-Set these variables once. Every exercise uses them.
+Set these variables once. Every step and challenge uses them.
 
 ```bash
 RG_CONSUMER=${RG_CONSUMER:-glb-consumer-rg}
@@ -359,8 +408,7 @@ echo "App:  http://$consumer_pip"
 echo "NVA1: https://$provider_pip:50443   NVA2: https://$provider_pip:50444"
 ```
 
-<details>
-<summary><h3>Exercise 1 — Verify the deployment</h3></summary>
+### Verify the deployment
 
 ```bash
 # Consumer VM is running, with Trusted Launch
@@ -377,6 +425,8 @@ az deployment group list -g "$RG_PROVIDER" \
   --query "[?starts_with(name,'provider-nva-')].{name:name, state:properties.provisioningState}" -o table
 ```
 
+✅ **Checkpoint**
+
 | Check | ✅ Expected |
 |---|---|
 | Power state | `PowerState/running` |
@@ -391,10 +441,11 @@ Then open **`https://<provider_pip>:50443`** and log in as **root** with your `O
 >
 > ![HA settings](./media/opn-system-ha-settings.png)
 
-</details>
+---
 
-<details>
-<summary><h3>Exercise 2 — Confirm the chain and the default deny</h3></summary>
+<a id="step2"></a>
+
+## Step 2 – Confirm the chain and the default deny
 
 ```bash
 az network lb frontend-ip show -g "$RG_CONSUMER" --lb-name consumer-elb --name frontendip1 \
@@ -402,17 +453,18 @@ az network lb frontend-ip show -g "$RG_CONSUMER" --lb-name consumer-elb --name f
 curl -m 5 http://$consumer_pip
 ```
 
+✅ **Checkpoint**
+
 | Check | ✅ Expected |
 |---|---|
 | `gatewayLoadBalancer.id` | `…/loadBalancers/Gateway-LoadBalance/frontendIPConfigurations/FW` (an empty result means no chain) |
 | `curl` | **Times out.** The SYN reaches the NVA on `vxlan1` and pf drops it, because no rule allows it yet. |
 
-</details>
+---
 
-<a id="ex3"></a>
+<a id="step3"></a>
 
-<details>
-<summary><h3>Exercise 3 — Allow inbound HTTP</h3></summary>
+## Step 3 – Allow inbound HTTP
 
 1. On the **primary**, open **Firewall ▸ Rules** and click **+** (bottom right of the grid). In 26.7 all interfaces share this one page: the rule's interface is a field in the dialog. Set:
    - **Description:** `Allow HTTP to the consumer app`
@@ -434,10 +486,11 @@ curl -m 5 http://$consumer_pip
 > [!NOTE]
 > **SSH to consumer-vm through the chain:** the NVA sees the LB **frontend** port, before NAT. To allow `ssh -p 50000 azureuser@$consumer_pip`, add a glbext rule for **TCP 50000**, not 22.
 
-</details>
+---
 
-<details>
-<summary><h3>Exercise 4 — Allow outbound traffic</h3></summary>
+<a id="step4"></a>
+
+## Step 4 – Allow outbound traffic
 
 1. From consumer-vm, try to reach the Internet. Use SSH (it needs the 50000 rule above), Bastion, or run-command:
 
@@ -449,7 +502,7 @@ curl -m 5 http://$consumer_pip
 
    ✅ Expected: `FAILED` and `nc: ... timed out`, because glbint has no rules yet.
 
-2. On the primary, add a second rule in **Firewall ▸ Rules** (**+**): **Interface (rule):** `glbint` · **Action:** `Pass` · **Protocol:** `any`, source and destination `any`, **Log** ✔. **Save**, **Apply**, then sync to the secondary as in Exercise 3.
+2. On the primary, add a second rule in **Firewall ▸ Rules** (**+**): **Interface (rule):** `glbint` · **Action:** `Pass` · **Protocol:** `any`, source and destination `any`, **Log** ✔. **Save**, **Apply**, then sync to the secondary as in Step 3.
 
    ![glbint rule](./media/opn-firewall-rules-glbint-all.png)
 
@@ -463,12 +516,74 @@ curl -m 5 http://$consumer_pip
 
    ![inspect](./media/opn-firewall-rules-glbint-inspect.png)
 
-</details>
+---
 
-<a id="ex5"></a>
+<a id="validate"></a>
+
+## 🔬 Validate the lab
+
+After Step 4, every row in the right-hand column should hold. The other rows come from the challenges.
+
+| Test | No rules (default) | glbext TCP 80 + glbint any (synced) |
+|---|---|---|
+| `curl http://<consumer_pip>` | ⏱️ times out: SYN seen on vxlan1, dropped | ✅ `Test Website on consumer-vm` |
+| consumer-vm ➜ `curl ifconfig.io` | ⏱️ times out: SYN seen on vxlan0, dropped | ✅ returns the consumer ELB public IP |
+| `ssh -p 50000` to consumer-vm | ⏱️ times out | ⏱️ times out until you allow **TCP 50000** on glbext |
+| Rule on the primary only, no sync | — | ⚠️ about 50% success (flows hashed to the secondary are dropped) |
+| Chain removed | ✅ direct to consumer-vm; the NVAs see no packets | ✅ same |
+| Secondary NVA powered off | — | ✅ a few failures for ~5–10 s, then 100% on the primary |
+| Source restricted to `my_ip` alias | — | ✅ your IP passes; other sources hit Default deny on glbext |
+| Second consumer chained to the same `FW` ([Challenge 7](#ch7)) | ⏱️ times out | ✅ both apps answer through the same NVA pair; a rule on the consumer's ELB IP isolates one app |
+| Suricata on glbext/glbint ([Challenge 8](#ch8)) | — | ✅ IDS (PCAP): Nikto and BlackSun alerts · ✅ IPS (Netmap) + drop policy: `blocked`, once rules are downloaded on **both** NVAs |
+| `hn1` MTU set to 1500 on one NVA ([Challenge 9](#ch9)) | — | ⚠️ small responses OK; 1 MB downloads stall at 0 bytes on flows hashed to that NVA |
+
+---
+
+<a id="troubleshooting"></a>
+
+## 🩺 Troubleshooting
+
+| Symptom | Likely cause | How to confirm | Fix |
+|---|---|---|---|
+| `deploy.azcli` stops with "Could not detect your public IP" | `ifconfig.io` is blocked or a proxy hides your address | `curl -4 ifconfig.io` | Set `MGMT_SOURCE_IP=<your-ip>/32` and edit `mypip` in the script |
+| NVA deployment fails with `MarketplacePurchaseEligibilityFailed` | The FreeBSD image terms aren't accepted, or your subscription blocks marketplace terms | `az vm image terms show --urn freebsd:freebsd-15_1:15_1-release-amd64-gen2-zfs:latest` | Accept the terms, or ask your administrator to allow the image |
+| NVA deployment fails with `OSProvisioningTimedOut` | An end-of-life FreeBSD image runs a long update at first boot | Boot diagnostics show `freebsd-update` still running | Use opnazure's current image; see [Known constraints](#references) |
+| `curl http://<consumer_pip>` times out after Step 3 | The rule isn't on both NVAs, or it's on the wrong interface | Firewall ▸ Log Files ▸ Live View on each NVA | Put the rule on `glbext`, then sync to the secondary (Step 3) |
+| About half of the requests fail | The rule exists on one NVA only | Live View: drops appear on one NVA | Sync the configuration to the secondary |
+| WebGUI on `:50443` doesn't load | Your IP changed since deployment, or the NVA is still rebooting | `az network nsg rule list -g "$RG_PROVIDER" --nsg-name provider-nva-NSG -o table` | Wait 5 minutes after deployment; update the management rule's source to your current IP |
+| `az vm run-command` on an NVA hangs | The Azure VM agent doesn't run once OPNsense boots | `az vm get-instance-view` shows the agent unresponsive | Use the WebGUI or SSH through Bastion |
+
+More: [troubleshooting guide](./docs/troubleshooting.md) · [FreeBSD on Azure](./docs/troubleshooting-freebsd-on-azure.md) · [boot diagnostics](./docs/debug/boot-diagnostics.md) · [serial console](./docs/debug/serial-console.md) · [VXLAN proof](./docs/debug/vxlan-proof.md)
+
+---
+
+<a id="cleanup"></a>
+
+## 🧹 Clean up
+
+```bash
+bash cleanup.sh
+```
+
+It lists the lab's resource groups that exist (`glb-consumer-rg`, `glb-provider-rg`, and `glb-consumer2-rg` if you did Challenge 7), asks you to confirm, and deletes them in the background. It honors the same `RG_CONSUMER`, `RG_PROVIDER` and `RG_CONSUMER2` overrides as the deploy script. Wait until they're gone before you redeploy with the same names:
+
+```bash
+az group wait --deleted -n "${RG_CONSUMER:-glb-consumer-rg}"
+az group wait --deleted -n "${RG_PROVIDER:-glb-provider-rg}"
+```
+
+---
+
+<a id="challenges"></a>
+
+## 🧪 Challenges
+
+Each challenge changes or breaks something on purpose and tells you what you should see. Do them in any order after Step 4.
+
+<a id="ch1"></a>
 
 <details>
-<summary><h3>Exercise 5 — Look inside the VXLAN tunnels</h3></summary>
+<summary><h3>Challenge 1 — Look inside the VXLAN tunnels</h3></summary>
 
 SSH to an NVA with **Bastion** (`BASTION_DEPLOY=true`) or a **temporary NAT rule**:
 
@@ -513,8 +628,10 @@ az network lb inbound-nat-rule delete -g "$RG_PROVIDER" --lb-name External-LoadB
 
 </details>
 
+<a id="ch2"></a>
+
 <details>
-<summary><h3>Exercise 6 — Bypass and restore the chain</h3></summary>
+<summary><h3>Challenge 2 — Bypass and restore the chain</h3></summary>
 
 ```bash
 # Remove the chain: traffic goes straight to consumer-vm, and the NVAs see nothing
@@ -529,10 +646,10 @@ az network lb frontend-ip update -g "$RG_CONSUMER" --lb-name consumer-elb --name
 
 </details>
 
-<a id="ex7"></a>
+<a id="ch3"></a>
 
 <details>
-<summary><h3>Exercise 7 — Lose an NVA (high availability)</h3></summary>
+<summary><h3>Challenge 3 — Lose an NVA (high availability)</h3></summary>
 
 The GLB probes each NVA on TCP 443 every 5 seconds. When one stops answering, the GLB sends all new flows to the healthy one. You change nothing on the consumer side.
 
@@ -562,12 +679,12 @@ The GLB probes each NVA on TCP 443 every 5 seconds. When one stops answering, th
 
 </details>
 
-<a id="ex8"></a>
+<a id="ch4"></a>
 
 <details>
-<summary><h3>Exercise 8 — Watch it from Azure Monitor</h3></summary>
+<summary><h3>Challenge 4 — Watch it from Azure Monitor</h3></summary>
 
-The GLB reports the same story from the platform side. Run these during or after Exercise 7:
+The GLB reports the same story from the platform side. Run these during or after Challenge 3:
 
 ```bash
 glb_id=$(az network lb show -g "$RG_PROVIDER" -n Gateway-LoadBalance --query id -o tsv)
@@ -582,7 +699,7 @@ az monitor metrics list --resource "$glb_id" --metric VipAvailability \
   --aggregation Average --interval PT1M --offset 10m --query "value[0].timeseries[].data[-5:].average" -o tsv
 ```
 
-What the validation run showed during Exercise 7:
+What the validation run showed during Challenge 3:
 
 | Backend | Before | Secondary powered off | After `az vm start` |
 |---|---|---|---|
@@ -593,12 +710,12 @@ In the portal, open **Gateway-LoadBalance ▸ Monitoring ▸ Metrics**, select *
 
 </details>
 
-<a id="ex9"></a>
+<a id="ch5"></a>
 
 <details>
-<summary><h3>Exercise 9 — Allow only your IP (aliases)</h3></summary>
+<summary><h3>Challenge 5 — Allow only your IP (aliases)</h3></summary>
 
-Exercise 3 allowed HTTP from anywhere. Now limit it to one source, using an alias you can reuse in other rules.
+Step 3 allowed HTTP from anywhere. Now limit it to one source, using an alias you can reuse in other rules.
 
 1. On the primary, open **Firewall ▸ Aliases**, click **+**, and create:
    - **Name:** `my_ip` · **Type:** `Host(s)` · **Content:** your public IP (`curl -4 ifconfig.io`)
@@ -624,12 +741,12 @@ Exercise 3 allowed HTTP from anywhere. Now limit it to one source, using an alia
 
 </details>
 
-<a id="ex10"></a>
+<a id="ch6"></a>
 
 <details>
-<summary><h3>Exercise 10 — Capture packets from the GUI</h3></summary>
+<summary><h3>Challenge 6 — Capture packets from the GUI</h3></summary>
 
-This is Exercise 5 without SSH: OPNsense can capture on any interface, including the VXLAN tunnels, and give you a Wireshark file.
+This is Challenge 1 without SSH: OPNsense can capture on any interface, including the VXLAN tunnels, and give you a Wireshark file.
 
 1. Open **Interfaces ▸ Diagnostics ▸ Packet Capture**. Set **Interface** to both `vxlan1 [glbext]` and `vxlan0 [glbint]`, **Protocol** `TCP`, **Port** `80`, then click **Start**.
 
@@ -646,10 +763,10 @@ This is Exercise 5 without SSH: OPNsense can capture on any interface, including
 
 </details>
 
-<a id="ex11"></a>
+<a id="ch7"></a>
 
 <details>
-<summary><h3>Exercise 11 — Add a second consumer to the same GLB</h3></summary>
+<summary><h3>Challenge 7 — Add a second consumer to the same GLB</h3></summary>
 
 One GLB frontend can serve **many** consumers. Each consumer chains its own public frontend to `Gateway-LoadBalance/FW`, and the same NVA pair inspects all of them. The consumers don't need peering, unique address space or even the same subscription. This second consumer reuses `10.0.0.0/24` on purpose.
 
@@ -697,7 +814,7 @@ One GLB frontend can serve **many** consumers. Each consumer chains its own publ
      --public-ip-address consumer2-elb-pip --gateway-lb "$glbfeid" -o none
    ```
 
-3. Test both apps. With the Exercise 3 and 4 rules in place, both answer straight away: `glbext TCP 80` doesn't name a destination, so it covers every consumer.
+3. Test both apps. With the Step 3 and 4 rules in place, both answer straight away: `glbext TCP 80` doesn't name a destination, so it covers every consumer.
 
    ```bash
    for ip in $consumer_pip $consumer2_pip; do
@@ -715,17 +832,17 @@ One GLB frontend can serve **many** consumers. Each consumer chains its own publ
 
    ![Two consumers in Live View](./media/opn-ex11-liveview-two-consumers.png)
 
-5. Delete the block rule, **Apply** and sync. Keep consumer2 for now if you plan to do Exercise 12. To remove it: `az group delete -n "$RG_CONSUMER2" --yes --no-wait`. Deleting the group also removes its chain.
+5. Delete the block rule, **Apply** and sync. Keep consumer2 for now if you plan to do Challenge 8. To remove it: `az group delete -n "$RG_CONSUMER2" --yes --no-wait`. Deleting the group also removes its chain.
 
 > [!TIP]
 > Outbound traffic from a consumer reaches the NVA **after** that consumer's LB SNAT, so on `glbint` the **source** is the consumer's ELB public IP. For a production design, put each consumer's public IPs in an **alias** (`Firewall ▸ Aliases`) and write rules against the alias rather than single addresses.
 
 </details>
 
-<a id="ex12"></a>
+<a id="ch8"></a>
 
 <details>
-<summary><h3>Exercise 12 — Suricata IDS/IPS on the tunnels</h3></summary>
+<summary><h3>Challenge 8 — Suricata IDS/IPS on the tunnels</h3></summary>
 
 OPNsense ships Suricata in **Services ▸ Intrusion Detection**. The NVA sees each app's traffic in clear text inside the tunnels, so the IDS can inspect it.
 
@@ -777,10 +894,10 @@ OPNsense ships Suricata in **Services ▸ Intrusion Detection**. The NVA sees ea
 
 </details>
 
-<a id="ex13"></a>
+<a id="ch9"></a>
 
 <details>
-<summary><h3>Exercise 13 — Why the NICs are MTU 4000 but the tunnels are 1500</h3></summary>
+<summary><h3>Challenge 9 — Why the NICs are MTU 4000 but the tunnels are 1500</h3></summary>
 
 GLB adds a VXLAN header to every packet it sends to an NVA. The consumer VNet carries packets up to **1500** bytes. Wrapped in VXLAN, a full-size packet arrives at the NVA's trusted NIC as a **1550-byte** frame. Microsoft requires an NVA MTU of **at least 1550** for this reason.
 
@@ -798,7 +915,7 @@ So the lab sets:
 - **`hn0` / `hn1` = 4000.** The NIC that terminates the tunnels must accept 1550-byte frames, with headroom.
 - **`vxlan0` / `vxlan1` / `bridge0` = 1500.** They carry the *inner* packets, which can never exceed the 1500-byte VNet MTU, and bridge members must all have the same MTU.
 
-1. Look at the settings. On the primary, **Interfaces ▸ [LAN]** (`hn1`) shows **MTU 4000**. The glbext, glbint and glbbr interfaces have no MTU override and run at 1500. You can also check with `ifconfig` from [Exercise 5](#ex5).
+1. Look at the settings. On the primary, **Interfaces ▸ [LAN]** (`hn1`) shows **MTU 4000**. The glbext, glbint and glbbr interfaces have no MTU override and run at 1500. You can also check with `ifconfig` from [Challenge 1](#ch1).
 
    ![LAN MTU 4000](./media/opn-ex13-lan-mtu-4000.png)
 
@@ -836,33 +953,28 @@ So the lab sets:
 
 </details>
 
-### ✅ Results at a glance
-
-| Test | No rules (default) | glbext TCP 80 + glbint any (synced) |
-|---|---|---|
-| `curl http://<consumer_pip>` | ⏱️ times out: SYN seen on vxlan1, dropped | ✅ `Test Website on consumer-vm` |
-| consumer-vm ➜ `curl ifconfig.io` | ⏱️ times out: SYN seen on vxlan0, dropped | ✅ returns the consumer ELB public IP |
-| `ssh -p 50000` to consumer-vm | ⏱️ times out | ⏱️ times out until you allow **TCP 50000** on glbext |
-| Rule on the primary only, no sync | — | ⚠️ about 50% success (flows hashed to the secondary are dropped) |
-| Chain removed | ✅ direct to consumer-vm; the NVAs see no packets | ✅ same |
-| Secondary NVA powered off | — | ✅ a few failures for ~5–10 s, then 100% on the primary |
-| Source restricted to `my_ip` alias | — | ✅ your IP passes; other sources hit Default deny on glbext |
-| Second consumer chained to the same `FW` ([Ex 11](#ex11)) | ⏱️ times out | ✅ both apps answer through the same NVA pair; a rule on the consumer's ELB IP isolates one app |
-| Suricata on glbext/glbint ([Ex 12](#ex12)) | — | ✅ IDS (PCAP): Nikto and BlackSun alerts · ✅ IPS (Netmap) + drop policy: `blocked`, once rules are downloaded on **both** NVAs |
-| `hn1` MTU set to 1500 on one NVA ([Ex 13](#ex13)) | — | ⚠️ small responses OK; 1 MB downloads stall at 0 bytes on flows hashed to that NVA |
-
 ### Going further
 
-- **IDS/IPS:** [Exercise 12](#ex12) covers the basics. For tuning, see the [OPNsense IDS docs](https://docs.opnsense.org/manual/ips.html).
+- **IDS/IPS:** [Challenge 8](#ch8) covers the basics. For tuning, see the [OPNsense IDS docs](https://docs.opnsense.org/manual/ips.html).
 - **Layer 7:** explore the OPNsense web proxy and application-control features. See the [OPNsense docs](https://docs.opnsense.org/).
 - **Deeper debugging:** [VXLAN proof](./docs/debug/vxlan-proof.md) · [Troubleshooting](./docs/troubleshooting.md) · [Boot diagnostics](./docs/debug/boot-diagnostics.md) · [Serial console](./docs/debug/serial-console.md)
 
 ---
 
-<a id="reference"></a>
+<a id="references"></a>
+
+## 📚 References
+
+- [What is Gateway Load Balancer?](https://learn.microsoft.com/azure/load-balancer/gateway-overview) (Microsoft Learn)
+- [Tutorial: Create a gateway load balancer using the Azure portal](https://learn.microsoft.com/azure/load-balancer/tutorial-gateway-portal) (Microsoft Learn)
+- [High availability ports overview](https://learn.microsoft.com/azure/load-balancer/load-balancer-ha-ports-overview) (Microsoft Learn)
+- [Azure Load Balancer pricing](https://azure.microsoft.com/pricing/details/load-balancer/)
+- [OPNsense high availability](https://docs.opnsense.org/manual/hacarp.html) · [OPNsense IDS/IPS](https://docs.opnsense.org/manual/ips.html) · [OPNsense documentation](https://docs.opnsense.org/)
+- [dmauser/opnazure](https://github.com/dmauser/opnazure): the template that builds the NVAs, the GLB and the management load balancer
+- Community: [John Savill's Gateway Load Balancer deep dive (video)](https://www.youtube.com/watch?v=JLx7ZFzjdSs) · [Jose Moreno: What language does the Azure Gateway Load Balancer speak?](https://blog.cloudtrooper.net/2021/11/11/what-language-does-the-azure-gateway-load-balancer-speak/)
 
 <details>
-<summary><h2>📚 Reference</h2></summary>
+<summary><b>Lab reference: resources, how an NVA is built, known constraints</b></summary>
 
 <details>
 <summary><b>Resources created by <code>deploy.azcli</code></b></summary>
@@ -913,26 +1025,10 @@ The NVAs, the GLB and the management LB are deployed by the **GatewayLoadBalance
 | **MTU** | GLB requires ≥ 1550. Both NICs run at 4000; vxlan0, vxlan1 and bridge0 run at 1500. Bridge members must share one MTU. |
 | **Filtering** | Keep `net.link.bridge.pfil_member=1` (the default). With `0`, everything passes unfiltered. |
 | **Bootstrap source** | The NVAs download the template and scripts from dmauser/opnazure at deploy time. Set `OPNAZURE_REF` to a commit to pin them. |
-| **Management** | Only HTTPS is exposed (50443/50444). For SSH, use Bastion or a temporary NAT rule ([Exercise 5](#ex5)). |
+| **Management** | Only HTTPS is exposed (50443/50444). For SSH, use Bastion or a temporary NAT rule ([Challenge 1](#ch1)). |
 | **VM agent** | After the NVAs reboot into OPNsense, Azure reports the VM agent as *unresponsive*. `az vm run-command` and Custom Script updates on the NVAs hang, so manage them through the WebGUI or SSH. |
 
 </details>
-
----
-
-<a id="cleanup"></a>
-
-## 🧹 Cleanup
-
-```bash
-az group delete -n "${RG_CONSUMER:-glb-consumer-rg}" --yes --no-wait
-az group delete -n "${RG_PROVIDER:-glb-provider-rg}" --yes --no-wait
-az group delete -n "${RG_CONSUMER2:-glb-consumer2-rg}" --yes --no-wait   # only if you did Exercise 11
-
-# Optional: wait until both are gone before you redeploy with the same names
-az group wait --deleted -n "${RG_CONSUMER:-glb-consumer-rg}"
-az group wait --deleted -n "${RG_PROVIDER:-glb-provider-rg}"
-```
 
 ---
 
