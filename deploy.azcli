@@ -357,6 +357,9 @@ nva_params=(
     ManagementSourceIP="$MGMT_SOURCE_IP"
     AcceptFreeBSDTerms=false
     OpnSensePassword="$OPNSENSE_PASSWORD"
+    # opnazure deploys its own GLB test app by default and keeps pass rules for it.
+    # This lab brings its own consumer and starts from a default deny, so turn it off.
+    DeployGLBTestApp=false
 )
 
 az deployment group create \

@@ -253,6 +253,7 @@ The NVA pair and the GLB come from [dmauser/opnazure](https://github.com/dmauser
 | `OpnSensePassword` | OPNsense `root` password for the WebGUI and SSH, also used for HA sync. If empty, it is `opnsense`; change it. |
 | `ManagementSourceIP` | Source allowed to the WebGUI (50443/50444) and SSH, for example `203.0.113.10/32`. `*` allows any. |
 | `existingvirtualNetwork` | `new` creates a VNet; `existing` uses the VNet and subnets you name. |
+| `DeployGLBTestApp` | Set it to `false`. The default (`true`) adds opnazure's own test app and keeps pass rules for it, so the NVAs no longer start from the default deny this lab relies on. |
 
 The GLB frontend and the NVA IPs are fixed hosts of the trusted subnet: **.4** for the GLB, **.5** for the primary NVA and **.6** for the secondary NVA (for example `10.0.0.36/.37/.38` in `10.0.0.32/27`). The deployment output `gatewayLoadBalancerFrontendId` is the ID you chain a consumer frontend to.
 
