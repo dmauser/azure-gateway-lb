@@ -517,6 +517,16 @@ curl -m 5 http://$consumer_pip
 
    ![inspect](./media/opn-firewall-rules-glbint-inspect.png)
 
+> [!IMPORTANT]
+> **Outbound needs an outbound path on the consumer's load balancer, not just the glbint rule.** A VM behind a Standard public LB has no Internet access unless that LB gives it one. This lab's `http-lb-rule` keeps its default outbound SNAT, so consumer-vm leaves through `frontendip1`. If your own consumer LB sets `disableOutboundSnat: true` on its rules (required when you add outbound rules) and has **no outbound rule**, outbound from the VM times out (about 4.5 minutes for `curl`) whatever the NVA rules say. Inbound still works, because replies follow the inbound flow. Add an outbound rule **on the frontend that is chained to the GLB**, so outbound is also inspected:
+>
+> ```bash
+> az network lb outbound-rule create -g "$RG_CONSUMER" --lb-name <consumer-lb> -n outbound \
+>   --frontend-ip-configs <chained-frontend> --address-pool <backend-pool> --protocol All
+> ```
+>
+> An outbound rule on a frontend that is **not** chained sends outbound traffic straight to the Internet, bypassing the NVAs.
+
 ---
 
 <a id="validate"></a>
@@ -1026,6 +1036,7 @@ The NVAs, the GLB and the management LB are deployed by the **GatewayLoadBalance
 | **MTU** | GLB requires ≥ 1550. Both NICs run at 4000; vxlan0, vxlan1 and bridge0 run at 1500. Bridge members must share one MTU. |
 | **Filtering** | Keep `net.link.bridge.pfil_member=1` (the default). With `0`, everything passes unfiltered. |
 | **Bootstrap source** | The NVAs download the template and scripts from dmauser/opnazure at deploy time. Set `OPNAZURE_REF` to a commit to pin them. |
+| **Consumer outbound** | A consumer VM behind a Standard public LB needs an outbound path on that LB: SNAT left on its load-balancing rule, or an outbound rule. Put it on the frontend chained to the GLB so outbound is inspected on glbint. With `disableOutboundSnat: true` and no outbound rule, the VM has no Internet access at all ([Step 4](#step4)). |
 | **Management** | Only HTTPS is exposed (50443/50444). For SSH, use Bastion or a temporary NAT rule ([Challenge 1](#ch1)). |
 | **VM agent and Run Command** | The VM agent stays *Ready* after the NVAs reboot into OPNsense, and `az vm run-command` works on them: opnazure's `EnableRunCommand` defaults to `true`. It runs commands as root on the firewall, so anyone with run-command rights on the VM has that access. Use it for read-only checks, for example `opnsense-version` or `pfctl -sr`, and make changes in the WebGUI. The Custom Script extension can't be re-run after the reboot. |
 
