@@ -552,7 +552,7 @@ After Step 4, every row in the right-hand column should hold. The other rows com
 | `curl http://<consumer_pip>` times out after Step 3 | The rule isn't on both NVAs, or it's on the wrong interface | Firewall ▸ Log Files ▸ Live View on each NVA | Put the rule on `glbext`, then sync to the secondary (Step 3) |
 | About half of the requests fail | The rule exists on one NVA only | Live View: drops appear on one NVA | Sync the configuration to the secondary |
 | WebGUI on `:50443` doesn't load | Your IP changed since deployment, or the NVA is still rebooting | `az network nsg rule list -g "$RG_PROVIDER" --nsg-name provider-nva-NSG -o table` | Wait 5 minutes after deployment; update the management rule's source to your current IP |
-| `az vm run-command` on an NVA hangs | The Azure VM agent doesn't run once OPNsense boots | `az vm get-instance-view` shows the agent unresponsive | Use the WebGUI or SSH through Bastion |
+| `az vm run-command` on an NVA fails with `Exec format error` | The NVAs were deployed with `EnableRunCommand=false`, or with an opnazure template from before December 2026 (agent *unresponsive*) | `az vm get-instance-view -g "$RG_PROVIDER" -n provider-nva-Primary --query instanceView.vmAgent.statuses` | Use the WebGUI or SSH through Bastion, or redeploy with the current template |
 
 More: [troubleshooting guide](./docs/troubleshooting.md) · [FreeBSD on Azure](./docs/troubleshooting-freebsd-on-azure.md) · [boot diagnostics](./docs/debug/boot-diagnostics.md) · [serial console](./docs/debug/serial-console.md) · [VXLAN proof](./docs/debug/vxlan-proof.md)
 
@@ -674,9 +674,9 @@ The GLB probes each NVA on TCP 443 every 5 seconds. When one stops answering, th
    az vm start -g "$RG_PROVIDER" -n provider-nva-Secondary --no-wait
    ```
 
-   `--no-wait` matters: Azure reports the VM agent as unresponsive once OPNsense runs, so a plain `az vm start` can block for 15 minutes or more even though the NVA is back in about 2.
+   `--no-wait` returns as soon as Azure accepts the start, so you get your prompt back while the NVA boots.
 
-   ✅ OPNsense boots in 1–2 minutes, the probe turns healthy, and the GLB spreads flows across both NVAs again. Expect at most one or two failed requests while it rejoins (1 of 238 in the validation run). The rules you synced in Exercises 3–4 are still there after the reboot.
+   ✅ OPNsense boots in 1–2 minutes, the probe turns healthy, and the GLB spreads flows across both NVAs again. Expect at most one or two failed requests while it rejoins (1 of 238 in the validation run). The rules you synced in Steps 3–4 are still there after the reboot.
 
 </details>
 
@@ -1027,7 +1027,7 @@ The NVAs, the GLB and the management LB are deployed by the **GatewayLoadBalance
 | **Filtering** | Keep `net.link.bridge.pfil_member=1` (the default). With `0`, everything passes unfiltered. |
 | **Bootstrap source** | The NVAs download the template and scripts from dmauser/opnazure at deploy time. Set `OPNAZURE_REF` to a commit to pin them. |
 | **Management** | Only HTTPS is exposed (50443/50444). For SSH, use Bastion or a temporary NAT rule ([Challenge 1](#ch1)). |
-| **VM agent** | After the NVAs reboot into OPNsense, Azure reports the VM agent as *unresponsive*. `az vm run-command` and Custom Script updates on the NVAs hang, so manage them through the WebGUI or SSH. |
+| **VM agent and Run Command** | The VM agent stays *Ready* after the NVAs reboot into OPNsense, and `az vm run-command` works on them: opnazure's `EnableRunCommand` defaults to `true`. It runs commands as root on the firewall, so anyone with run-command rights on the VM has that access. Use it for read-only checks, for example `opnsense-version` or `pfctl -sr`, and make changes in the WebGUI. The Custom Script extension can't be re-run after the reboot. |
 
 </details>
 
